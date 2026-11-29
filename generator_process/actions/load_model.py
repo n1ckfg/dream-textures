@@ -1,37 +1,39 @@
 import gc
 import logging
 import os
-from ..models import Checkpoint, ModelConfig, Scheduler
+
+from ..models import (
+    Checkpoint,
+    ModelConfig,
+    Scheduler,
+    infer_diffusers_controlnet_config,
+    inspect_checkpoint_safetensors,
+    inspect_controlnet_safetensors,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def revision_paths(model, config="model_index.json"):
-    from huggingface_hub.constants import HF_HUB_CACHE
+def _diffusers_version_tuple():
+    import diffusers
 
-    is_repo = "/" in model
-    if os.path.exists(os.path.join(model, config)):
-        is_repo = False
-    elif not is_repo and os.path.exists(os.path.join(HF_HUB_CACHE, model, config)):
-        model = os.path.join(HF_HUB_CACHE, model)
-    elif not is_repo:
-        raise ValueError(f"{model} is not a valid repo, imported checkpoint, or path")
+    parts = []
+    for part in diffusers.__version__.split(".")[:3]:
+        digits = "".join(ch for ch in part if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
 
-    if not is_repo:
-        return {"main": model}
 
-    model_path = os.path.join(HF_HUB_CACHE, "--".join(["models", *model.split("/")]))
-    refs_path = os.path.join(model_path, "refs")
-    revisions = {}
-    if not os.path.isdir(refs_path):
-        return revisions
-    for ref in os.listdir(refs_path):
-        with open(os.path.join(refs_path, ref)) as f:
-            commit_hash = f.read()
-        snapshot_path = os.path.join(model_path, "snapshots", commit_hash)
-        if os.path.isdir(snapshot_path):
-            revisions[ref] = snapshot_path
-    return revisions
+def _clear_device_cache():
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache") and torch.backends.mps.is_available():
+        torch.mps.empty_cache()
 
 
 def cache_check(*, exists_callback=None):
@@ -48,96 +50,139 @@ def cache_check(*, exists_callback=None):
     return decorator
 
 
+def _load_diffusers_controlnet_safetensors(path: str, half_precision: bool):
+    from diffusers import ControlNetModel
+    from safetensors.torch import load_file
+    import torch
+
+    state_dict = load_file(path, device="cpu")
+    config = infer_diffusers_controlnet_config({k: tuple(v.shape) for k, v in state_dict.items()})
+
+    try:
+        from accelerate import init_empty_weights
+    except ImportError:
+        init_empty_weights = None
+
+    if init_empty_weights is not None:
+        with init_empty_weights():
+            control_net_model = ControlNetModel(**config)
+        try:
+            control_net_model.load_state_dict(state_dict, assign=True)
+        except TypeError:
+            control_net_model = ControlNetModel(**config)
+            control_net_model.load_state_dict(state_dict)
+    else:
+        control_net_model = ControlNetModel(**config)
+        control_net_model.load_state_dict(state_dict)
+
+    target_dtype = torch.float16 if half_precision else torch.float32
+    control_net_model = control_net_model.to(target_dtype)
+    control_net_model.eval()
+    return control_net_model
+
+
 @cache_check()
 def _load_controlnet_model(cache, model, half_precision):
     from diffusers import ControlNetModel
     import torch
 
-    if isinstance(model, str) and os.path.isfile(model):
-        model = Checkpoint(model, None)
-
     if isinstance(model, Checkpoint):
-        control_net_model = ControlNetModel.from_single_file(
-            model.path,
-            config_file=model.config.original_config if isinstance(model.config, ModelConfig) else model.config,
-        )
-        if half_precision:
-            control_net_model.to(torch.float16)
-        return control_net_model
-
-    revisions = revision_paths(model, "config.json")
-    if "main" not in revisions:
-        # controlnet models shouldn't have a fp16 revision to worry about
-        raise FileNotFoundError(f"{model} does not contain a main revision")
-
-    fp16_weights = ["diffusion_pytorch_model.fp16.safetensors", "diffusion_pytorch_model.fp16.bin"]
-    fp32_weights = ["diffusion_pytorch_model.safetensors", "diffusion_pytorch_model.bin"]
-    if half_precision:
-        weights_names = fp16_weights + fp32_weights
+        path = model.path
+        config = model.config
     else:
-        weights_names = fp32_weights + fp16_weights
+        path = model
+        config = None
 
-    weights = next((name for name in weights_names if os.path.isfile(os.path.join(revisions["main"], name))), None)
-    if weights is None:
-        raise FileNotFoundError(f"Can't find appropriate weights in {model}")
-    half_weights = weights in fp16_weights
-    if not half_precision and half_weights:
-        logger.warning(f"Can't load fp32 weights for model {model}, attempting to load fp16 instead")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Can't locate ControlNet model: {path}")
 
-    return ControlNetModel.from_pretrained(
-        revisions["main"],
-        torch_dtype=torch.float16 if half_precision else None,
-        variant="fp16" if half_weights else None
-    )
+    dtype = torch.float16 if half_precision else torch.float32
+
+    if os.path.isdir(path):
+        return ControlNetModel.from_pretrained(path, torch_dtype=dtype)
+
+    if path.lower().endswith(".safetensors"):
+        info = inspect_controlnet_safetensors(path)
+        if info.format == "diffusers":
+            return _load_diffusers_controlnet_safetensors(path, half_precision)
+        if config is None or config == ModelConfig.AUTO_DETECT:
+            config = info.model_config
+
+    config_file = config.original_config if isinstance(config, ModelConfig) else config
+    cn_kwargs = {"torch_dtype": dtype}
+    if config_file is not None:
+        if _diffusers_version_tuple() >= (0, 28, 0):
+            cn_kwargs["original_config"] = config_file
+        else:
+            cn_kwargs["config_file"] = config_file
+
+    control_net_model = ControlNetModel.from_single_file(path, **cn_kwargs)
+    control_net_model = control_net_model.to(dtype)
+    return control_net_model
 
 
 def _load_checkpoint(model_class, checkpoint, dtype, **kwargs):
-    from diffusers.pipelines.stable_diffusion.convert_from_ckpt import download_from_original_stable_diffusion_ckpt
+    import diffusers
 
     if isinstance(checkpoint, Checkpoint):
-        model = checkpoint.path
+        model_path = checkpoint.path
         config = checkpoint.config
     else:
-        model = checkpoint
+        model_path = checkpoint
         config = ModelConfig.AUTO_DETECT
 
-    if not os.path.exists(model):
-        raise FileNotFoundError(f"Can't locate {model}")
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"Can't locate checkpoint: {model_path}")
+
+    in_channels = None
+    if os.path.isfile(model_path) and model_path.lower().endswith(".safetensors"):
+        info = inspect_checkpoint_safetensors(model_path)
+        if config is None or config == ModelConfig.AUTO_DETECT:
+            config = info.model_config
+        in_channels = info.in_channels
 
     config_file = config.original_config if isinstance(config, ModelConfig) else config
+
+    single_file_kwargs = {"load_safety_checker": False}
+    if dtype is not None:
+        single_file_kwargs["torch_dtype"] = dtype
+    if config_file is not None:
+        if _diffusers_version_tuple() >= (0, 28, 0):
+            single_file_kwargs["original_config"] = config_file
+        else:
+            single_file_kwargs["original_config_file"] = config_file
+    if in_channels is not None and in_channels != 4:
+        single_file_kwargs["num_in_channels"] = in_channels
+
     if hasattr(model_class, "from_single_file"):
         return model_class.from_single_file(
-            model,
-            torch_dtype=dtype,
-            original_config_file=config_file,
-            **kwargs
+            model_path,
+            **single_file_kwargs,
+            **kwargs,
         )
-    else:
-        # auto pipelines won't support from_single_file() https://github.com/huggingface/diffusers/issues/4367
-        from_pipe = hasattr(model_class, "from_pipe")
-        if from_pipe:
-            pipeline_class = config.pipeline if isinstance(config, ModelConfig) else None
-        else:
-            pipeline_class = model_class
-        pipe = download_from_original_stable_diffusion_ckpt(
-            model,
-            from_safetensors=model.endswith(".safetensors"),
-            original_config_file=config_file,
-            pipeline_class=pipeline_class,
-            controlnet=kwargs.get("controlnet", None)
-        )
-        if dtype is not None:
-            pipe.to(torch_dtype=dtype)
-        if from_pipe:
-            pipe = model_class.from_pipe(pipe, **kwargs)
-        return pipe
+
+    # AutoPipeline classes don't implement from_single_file directly; load with the concrete
+    # pipeline class matching the checkpoint architecture, then adapt via from_pipe().
+    from_pipe = hasattr(model_class, "from_pipe")
+    concrete_cls = None
+    if isinstance(config, ModelConfig):
+        concrete_cls = config.pipeline
+    if concrete_cls is None or not hasattr(concrete_cls, "from_single_file"):
+        concrete_cls = diffusers.StableDiffusionPipeline
+
+    pipe = concrete_cls.from_single_file(model_path, **single_file_kwargs)
+    if dtype is not None:
+        pipe.to(dtype=dtype)
+    if from_pipe:
+        pipe = model_class.from_pipe(pipe, **kwargs)
+    return pipe
 
 
 def _convert_pipe(cache, model, pipe, model_class, half_precision, scheduler, **kwargs):
     if model_class.__name__ not in {
         # some tasks are not supported by auto pipeline
-        'DreamTexturesDepth2ImgPipeline',
-        'StableDiffusionUpscalePipeline',
+        "DreamTexturesDepth2ImgPipeline",
+        "StableDiffusionUpscalePipeline",
     }:
         pipe = model_class.from_pipe(pipe, **kwargs)
     scheduler.create(pipe)
@@ -148,42 +193,26 @@ def _convert_pipe(cache, model, pipe, model_class, half_precision, scheduler, **
 def _load_pipeline(cache, model, model_class, half_precision, scheduler, **kwargs):
     import torch
 
-    dtype = torch.float16 if half_precision else None
+    dtype = torch.float16 if half_precision else torch.float32
+    model_path = model.path if isinstance(model, Checkpoint) else model
 
-    if isinstance(model, Checkpoint) or os.path.splitext(model)[1] in [".ckpt", ".safetensors"]:
-        pipe = _load_checkpoint(model_class, model, dtype, **kwargs)
+    if os.path.isdir(model_path):
+        pipe = model_class.from_pretrained(
+            model_path,
+            torch_dtype=dtype,
+            safety_checker=None,
+            requires_safety_checker=False,
+            **kwargs,
+        )
         scheduler.create(pipe)
         return pipe
 
-    revisions = revision_paths(model)
-    strategies = []
-    if "main" in revisions:
-        strategies.append({"model_path": revisions["main"], "variant": "fp16" if half_precision else None})
-        if not half_precision:
-            # fp16 variant can automatically use fp32 files, but fp32 won't automatically use fp16 files
-            strategies.append({"model_path": revisions["main"], "variant": "fp16", "_warn_precision_fallback": True})
-    if "fp16" in revisions:
-        strategies.append({"model_path": revisions["fp16"], "_warn_precision_fallback": not half_precision})
-
-    if len(strategies) == 0:
-        raise FileNotFoundError(f"{model} does not contain a main or fp16 revision")
-
-    exc = None
-    for strat in strategies:
-        if strat.pop("_warn_precision_fallback", False):
-            logger.warning(f"Can't load fp32 weights for model {model}, attempting to load fp16 instead")
-        try:
-            pipe = model_class.from_pretrained(strat.pop("model_path"), torch_dtype=dtype, safety_checker=None, requires_safety_checker=False, **strat, **kwargs)
-            pipe.scheduler = scheduler.create(pipe)
-            return pipe
-        except Exception as e:
-            if exc is None:
-                exc = e
-    raise exc
+    pipe = _load_checkpoint(model_class, model, dtype, **kwargs)
+    scheduler.create(pipe)
+    return pipe
 
 
 def load_model(self, model_class, model, optimizations, scheduler, controlnet=None, sdxl_refiner_model=None, **kwargs):
-    import torch
     from diffusers import StableDiffusionXLPipeline, AutoPipelineForImage2Image
     from diffusers.pipelines.controlnet.multicontrolnet import MultiControlNetModel
 
@@ -195,8 +224,7 @@ def load_model(self, model_class, model, optimizations, scheduler, controlnet=No
     if not hasattr(self, "_pipe") or self._pipe is None or self._pipe[0] != invalidation_properties:
         model_cache = {}
         self._pipe = (invalidation_properties, model_cache)
-        gc.collect()
-        torch.cuda.empty_cache()
+        _clear_device_cache()
     else:
         model_cache = self._pipe[1]
         expected_models = {model}
@@ -207,14 +235,13 @@ def load_model(self, model_class, model, optimizations, scheduler, controlnet=No
         clear_models = set(model_cache).difference(expected_models)
         for name in clear_models:
             model_cache.pop(name)
-        for pipe in model_cache.items():
+        for pipe in model_cache.values():
             if isinstance(getattr(pipe, "controlnet", None), MultiControlNetModel):
                 # make sure no longer needed ControlNetModels are cleared
                 # the MultiControlNetModel container will be remade
                 pipe.controlnet = None
         if len(clear_models) > 0:
-            gc.collect()
-            torch.cuda.empty_cache()
+            _clear_device_cache()
 
     # load or obtain models from cache
     if controlnet is not None:
@@ -232,8 +259,7 @@ def load_model(self, model_class, model, optimizations, scheduler, controlnet=No
     elif sdxl_refiner_model is not None:
         if model_cache.pop(sdxl_refiner_model, None) is not None:
             # refiner was previously used and left enabled but is not compatible with the now selected model
-            gc.collect()
-            torch.cuda.empty_cache()
+            _clear_device_cache()
         # the caller expects a tuple since refiner was defined
         return pipe, None
     return pipe

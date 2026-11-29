@@ -8,9 +8,11 @@ REPO_NAME = "dream-textures"
 
 latest_version = VERSION
 def check_for_updates():
+    if not getattr(bpy.app, "online_access", True):
+        return
     try:
         global latest_version
-        response = requests.get(f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases")
+        response = requests.get(f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases", timeout=3)
         releases = response.json()
         latest_version = version_tuple(releases[0]['tag_name'])
     except:

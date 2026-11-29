@@ -72,7 +72,7 @@ Dream Textures decouples its Blender UI and operators from the underlying genera
 - **`DiffusersBackend` (`diffusers_backend.py`)**: The built-in local generation backend. It translates `GenerationArguments` and hardware `Optimizations` into calls on `Generator.shared()`.
 
 ### 4. Diffusion Pipeline & Hardware Optimizations (`generator_process/actions/`, `generator_process/models/`)
-- **Pipeline Caching (`actions/load_model.py`)**: Manages loaded HuggingFace Diffusers pipelines and single-file checkpoints (`.ckpt` / `.safetensors` mapped via `sd_configs/`). Evicts unused models and triggers `gc.collect()` / `torch.cuda.empty_cache()` when device, precision, or offload settings change.
+- **Pipeline Caching (`actions/load_model.py`, `models/safetensors_utils.py`)**: Scans the user's configured ComfyUI `models/` folder (`checkpoints/` and `controlnet/`), inspects `.safetensors` headers without loading weights to auto-detect SD 1.5 / SD 2.x / SDXL / Inpainting / Depth architectures and Diffusers vs LDM ControlNet formats, and loads single-file `.safetensors` pipelines and ControlNets (mapped via local `sd_configs/` or inferred directly from tensor shapes). Evicts unused models and triggers `gc.collect()` / CUDA or MPS cache clearing when device, precision, or offload settings change.
 - **Seamless Tiling (`actions/prompt_to_image.py`, `actions/detect_seamless/`)**:
   - Patches `nn.Conv2d` and `LoRACompatibleConv` layers in the UNet and VAE to use asymmetric circular padding along the X and/or Y axes.
   - Includes a lightweight PyTorch CNN+GRU model (`detect_seamless/model.npz`) that inspects image borders to automatically detect whether an input image is already seamless on X/Y axes (`SeamlessAxes.AUTO`).
@@ -115,7 +115,7 @@ Centralizes conversions between Blender data-blocks (`bpy.types.Image`, `bpy.typ
 dream-textures/
 ├── __init__.py                 # Add-on entry point, process guard, registration
 ├── classes.py                  # Central registry of Blender Operators, Panels, and PropertyGroups
-├── preferences.py              # Add-on preferences, HuggingFace Hub search/download, checkpoint linking
+├── preferences.py              # Add-on preferences, ComfyUI models folder picker & model discovery
 ├── diffusers_backend.py        # Default local HuggingFace Diffusers Backend implementation
 ├── prompt_engineering.py       # Composable prompt structure templates and token definitions
 ├── image_utils.py              # NumPy <-> Blender/PIL/OIIO image conversions & OCIO color transforms

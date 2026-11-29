@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Annotated, Union, _AnnotatedAlias
+from typing import Annotated, Union, get_args, get_origin
 import functools
 import os
 import sys
@@ -50,8 +50,8 @@ class Optimizations:
     @classmethod
     def device_supports(cls, property, device) -> bool:
         annotation = cls.__annotations__.get(property, None)
-        if isinstance(annotation, _AnnotatedAlias):
-            opt_dev = annotation.__metadata__[0]
+        if get_origin(annotation) is Annotated:
+            opt_dev = get_args(annotation)[1]
             if isinstance(opt_dev, str):
                 return opt_dev == device
             return device in opt_dev

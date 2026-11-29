@@ -49,13 +49,15 @@ class ModelType(enum.IntEnum):
             case PromptToImage():
                 return self == ModelType.PROMPT_TO_IMAGE
             case Inpaint():
-                return self == ModelType.INPAINTING
+                return self in (ModelType.INPAINTING, ModelType.PROMPT_TO_IMAGE)
             case DepthToImage():
                 return self == ModelType.DEPTH
             case Outpaint():
-                return self == ModelType.INPAINTING
+                return self in (ModelType.INPAINTING, ModelType.PROMPT_TO_IMAGE)
             case ImageToImage():
                 return self == ModelType.PROMPT_TO_IMAGE
+            case Upscale():
+                return self == ModelType.UPSCALING
             case _:
                 return False
 
@@ -72,6 +74,8 @@ class ModelType(enum.IntEnum):
                 return ModelType.INPAINTING
             case ImageToImage():
                 return ModelType.PROMPT_TO_IMAGE
+            case Upscale():
+                return ModelType.UPSCALING
             case _:
                 return None
 
@@ -82,9 +86,9 @@ class ModelType(enum.IntEnum):
                 return ModelType.UNSPECIFIED_CHECKPOINT
             case ModelConfig.STABLE_DIFFUSION_2_DEPTH:
                 return ModelType.DEPTH
-            case ModelConfig.STABLE_DIFFUSION_2_INPAINTING:
+            case ModelConfig.STABLE_DIFFUSION_1_INPAINTING | ModelConfig.STABLE_DIFFUSION_2_INPAINTING | ModelConfig.STABLE_DIFFUSION_XL_INPAINTING:
                 return ModelType.INPAINTING
-            case ModelConfig.CONTROL_NET_1_5 | ModelConfig.CONTROL_NET_2_1:
+            case ModelConfig.CONTROL_NET_1_5 | ModelConfig.CONTROL_NET_2_1 | ModelConfig.CONTROL_NET_XL:
                 return ModelType.CONTROL_NET
             case _:
                 return ModelType.PROMPT_TO_IMAGE

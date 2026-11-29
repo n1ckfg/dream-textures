@@ -10,9 +10,15 @@ from .property_groups.control_net import ControlNet, ControlNetsAdd, ControlNets
 from .property_groups.dream_prompt import DreamPrompt
 from .property_groups.seamless_result import SeamlessResult
 from .ui.panels import dream_texture, history, upscaling, render_properties
-from .preferences import OpenURL, StableDiffusionPreferences,\
-    ImportWeights, Model, ModelSearch, InstallModel, PREFERENCES_UL_ModelList,\
-    CheckpointGroup, LinkCheckpoint, UnlinkCheckpoint, PREFERENCES_UL_CheckpointList
+from .preferences import (
+    OpenURL,
+    OpenModelFolder,
+    SelectComfyUIModelsFolder,
+    RefreshModels,
+    Model,
+    PREFERENCES_UL_ModelList,
+    StableDiffusionPreferences,
+)
 
 from .ui.presets import DREAM_PT_AdvancedPresets, DREAM_MT_AdvancedPresets, AddAdvancedPreset, RestoreDefaultPresets
 
@@ -60,8 +66,9 @@ CLASSES = (
 
 PREFERENCE_CLASSES = (
     PREFERENCES_UL_ModelList,
-    ModelSearch,
-    InstallModel,
+    OpenModelFolder,
+    SelectComfyUIModelsFolder,
+    RefreshModels,
     Model,
     ControlNet,
     DreamPrompt,
@@ -69,11 +76,6 @@ PREFERENCE_CLASSES = (
     UninstallDependencies,
     InstallDependencies,
     OpenURL,
-    ImportWeights,
     RestoreDefaultPresets,
-    CheckpointGroup,
-    LinkCheckpoint,
-    UnlinkCheckpoint,
-    PREFERENCES_UL_CheckpointList,
     StableDiffusionPreferences,
 )

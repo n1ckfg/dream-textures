@@ -238,6 +238,7 @@ def draw_circle_2d(center, radius, segments, color):
 
     shader = gpu.shader.from_builtin(UNIFORM_COLOR)
     batch = batch_for_shader(shader, 'TRI_FAN', {"pos": coords})
+    shader.bind()
     shader.uniform_float("color", color)
     batch.draw(shader)
 
@@ -262,5 +263,6 @@ def draw_ellipse_2d(start, end, thickness, segments, color):
 
     shader = gpu.shader.from_builtin(UNIFORM_COLOR)
     batch = batch_for_shader(shader, 'TRI_FAN', {"pos": coords})
+    shader.bind()
     shader.uniform_float("color", color)
     batch.draw(shader)

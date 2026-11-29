@@ -1,5 +1,8 @@
 import bpy
-import cycles
+try:
+    import cycles
+except ImportError:
+    cycles = None
 import numpy as np
 import os
 from typing import List
@@ -14,11 +17,13 @@ pass_inputs = [
     ('color_depth', 'Color and Depth', 'Provide the scene color and depth as input'),
 ]
 
-update_render_passes_original = cycles.CyclesRender.update_render_passes
-render_original = cycles.CyclesRender.render
+update_render_passes_original = cycles.CyclesRender.update_render_passes if cycles is not None else None
+render_original = cycles.CyclesRender.render if cycles is not None else None
 # del_original = cycles.CyclesRender.__del__
 
 def register_render_pass():
+    if cycles is None:
+        return
     def update_render_passes_decorator(original):
         def update_render_passes(self, scene=None, renderlayer=None):
             result = original(self, scene, renderlayer)
@@ -75,11 +80,14 @@ def register_render_pass():
     # cycles.CyclesRender.__del__ = del_decorator(cycles.CyclesRender.__del__)
 
 def unregister_render_pass():
+    if cycles is None:
+        return
     global update_render_passes_original
     cycles.CyclesRender.update_render_passes = update_render_passes_original
     global render_original
     cycles.CyclesRender.render = render_original
-    del cycles.CyclesRender._render_dream_textures_pass
+    if hasattr(cycles.CyclesRender, "_render_dream_textures_pass"):
+        del cycles.CyclesRender._render_dream_textures_pass
     # global del_original
     # cycles.CyclesRender.__del__ = del_original
 

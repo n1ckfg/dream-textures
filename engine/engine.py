@@ -23,8 +23,8 @@ class DreamTexturesRenderEngine(bpy.types.RenderEngine):
     bl_use_postprocess = True
     bl_use_gpu_context = actor.main_thread_rendering
 
-    def __init__(self):
-        pass
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
 
     def __del__(self):
         pass
@@ -166,9 +166,14 @@ def engine_panels():
             layout.use_property_split = True
 
             node_tree = context.scene.dream_textures_render_engine.node_tree
-            if node_tree is not None and hasattr(node_tree, "inputs"):
-                for input in node_tree.inputs:
-                    layout.prop(input, "default_value", text=input.name)
+            if node_tree is not None:
+                if hasattr(node_tree, "interface"):
+                    for item in node_tree.interface.items_tree:
+                        if item.item_type == 'SOCKET' and item.in_out == 'INPUT' and hasattr(item, "default_value"):
+                            layout.prop(item, "default_value", text=item.name)
+                elif hasattr(node_tree, "inputs"):
+                    for input in node_tree.inputs:
+                        layout.prop(input, "default_value", text=input.name)
     yield NodeTreeInputsPanel
 
     # View Layer

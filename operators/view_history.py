@@ -25,7 +25,8 @@ class RecallHistoryEntry(bpy.types.Operator):
 
     @classmethod
     def poll(self, context):
-        return context.scene.dream_textures_history_selection is not None
+        sel = context.scene.dream_textures_history_selection
+        return sel is not None and 0 <= sel < len(context.scene.dream_textures_history)
     
     def execute(self, context):
         selection = context.scene.dream_textures_history[context.scene.dream_textures_history_selection]
@@ -77,7 +78,8 @@ class RemoveHistorySelection(bpy.types.Operator):
 
     @classmethod
     def poll(self, context):
-        return context.scene.dream_textures_history_selection is not None
+        sel = context.scene.dream_textures_history_selection
+        return sel is not None and 0 <= sel < len(context.scene.dream_textures_history)
     
     def execute(self, context):
         context.scene.dream_textures_history.remove(context.scene.dream_textures_history_selection)
@@ -99,7 +101,8 @@ class ExportHistorySelection(bpy.types.Operator, ExportHelper):
 
     @classmethod
     def poll(self, context):
-        return context.scene.dream_textures_history_selection is not None
+        sel = context.scene.dream_textures_history_selection
+        return sel is not None and 0 <= sel < len(context.scene.dream_textures_history)
     
     def invoke(self, context, event):
         selection = context.scene.dream_textures_history[context.scene.dream_textures_history_selection]

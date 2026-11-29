@@ -353,8 +353,9 @@ def actions_panel(sub_panel, space_type, get_prompt):
             else:
                 if bpy.app.version[0] >= 4:
                     progress = context.scene.dream_textures_progress
-                    progress_max = bpy.types.Scene.dream_textures_progress.keywords['max']
-                    row.progress(text=f"{progress} / {progress_max}", factor=progress / progress_max)
+                    progress_max = bpy.types.Scene.dream_textures_progress.keywords.get('max', 0)
+                    if progress_max > 0:
+                        row.progress(text=f"{progress} / {progress_max}", factor=progress / progress_max)
                 else:
                     disabled_row = row.row(align=True)
                     disabled_row.use_property_split = True

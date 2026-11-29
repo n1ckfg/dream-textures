@@ -100,7 +100,6 @@ def prompt_to_image(
                 output_type=output_type,
                 return_dict=True,
                 callback_on_step_end=callback,
-                callback_steps=1,
                 #cfg_end=optimizations.cfg_end
             )
             if is_sdxl and sdxl_refiner_model is not None and refiner is None:
@@ -113,7 +112,6 @@ def prompt_to_image(
                     prompt=prompt,
                     negative_prompt=[""],
                     callback_on_step_end=callback,
-                    callback_steps=1,
                     num_inference_steps=steps,
                     image=result.images,
                     output_type="np"
@@ -153,7 +151,10 @@ def _lora_compatible_conv_forward(self, hidden_states, scale=1.0):
 
 def _configure_model_padding(model, seamless_axes):
     import torch.nn as nn
-    from diffusers.models.lora import LoRACompatibleConv
+    try:
+        from diffusers.models.lora import LoRACompatibleConv
+    except ImportError:
+        LoRACompatibleConv = None
     """
     Modifies the 2D convolution layers to use a circular padding mode based on the `seamless` and `seamless_axes` options.
     """
@@ -163,10 +164,11 @@ def _configure_model_padding(model, seamless_axes):
     if getattr(model, "seamless_axes", SeamlessAxes.OFF) == seamless_axes:
         return
     model.seamless_axes = seamless_axes
+    conv_types = (nn.Conv2d, nn.ConvTranspose2d, LoRACompatibleConv) if LoRACompatibleConv is not None else (nn.Conv2d, nn.ConvTranspose2d)
     for m in model.modules():
-        if isinstance(m, (nn.Conv2d, nn.ConvTranspose2d, LoRACompatibleConv)):
+        if isinstance(m, conv_types):
             if seamless_axes.x or seamless_axes.y:
-                if isinstance(m, LoRACompatibleConv):
+                if LoRACompatibleConv is not None and isinstance(m, LoRACompatibleConv):
                     m.forward = _lora_compatible_conv_forward.__get__(m, LoRACompatibleConv)
                 m.asymmetric_padding_mode = (
                     'circular' if seamless_axes.x else 'constant',
@@ -178,7 +180,7 @@ def _configure_model_padding(model, seamless_axes):
                 )
                 m._conv_forward = _conv_forward_asymmetric.__get__(m, nn.Conv2d)
             else:
-                if isinstance(m, LoRACompatibleConv):
+                if LoRACompatibleConv is not None and isinstance(m, LoRACompatibleConv):
                     m.forward = LoRACompatibleConv.forward.__get__(m, LoRACompatibleConv)
                 m._conv_forward = nn.Conv2d._conv_forward.__get__(m, nn.Conv2d)
                 if hasattr(m, 'asymmetric_padding_mode'):

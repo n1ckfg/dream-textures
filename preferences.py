@@ -1,420 +1,345 @@
 import bpy
-from bpy.props import CollectionProperty, StringProperty
-from bpy_extras.io_utils import ImportHelper
+from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
+import importlib.util
 import os
 import webbrowser
-import importlib.util
-import site
 
 from .absolute_path import absolute_path
 from .operators.install_dependencies import InstallDependencies, UninstallDependencies
 from .operators.open_latest_version import OpenLatestVersion
 from .ui.presets import RestoreDefaultPresets, default_presets_missing
-from .generator_process import Generator
-from .generator_process.actions.huggingface_hub import DownloadStatus, Model as HubModel
-from .generator_process.models import Checkpoint, ModelConfig, ModelType
+from .generator_process.models import (
+    Checkpoint,
+    ModelType,
+    get_comfyui_subfolders,
+    resolve_comfyui_models_dir,
+    scan_comfyui_models_dir,
+)
 
-is_downloading = False
 
 class OpenURL(bpy.types.Operator):
     bl_idname = "dream_textures.open_url"
-    bl_label = "Get Access Token"
-    bl_description = ("Opens huggingface.co to the tokens page")
+    bl_label = "Open URL"
+    bl_description = "Opens the specified URL in your default web browser"
     bl_options = {"REGISTER", "INTERNAL"}
 
-    url: bpy.props.StringProperty(name="URL")
+    url: StringProperty(name="URL")
 
     def execute(self, context):
         webbrowser.open(self.url)
         return {"FINISHED"}
 
-_model_config_options = [(m.name, m.value, '') for m in ModelConfig]
-import_extensions = ['.ckpt', '.safetensors', '.pth']
-import_extensions_glob = ";".join(import_extensions).replace(".", "*.")
-class ImportWeights(bpy.types.Operator, ImportHelper):
-    bl_idname = "dream_textures.import_weights"
-    bl_label = "Import Checkpoint File"
-    filename_ext = ".ckpt"
-    filter_glob: bpy.props.StringProperty(
-        default=import_extensions_glob,
-        options={'HIDDEN'},
-        maxlen=255,
-    )
-    model_config: bpy.props.EnumProperty(
-        name="Model Config",
-        items=_model_config_options
-    )
-    prefer_fp16_variant: bpy.props.BoolProperty(
-        name="Save Half Precision Weights",
-        default=True
-    )
+
+class OpenModelFolder(bpy.types.Operator):
+    bl_idname = "dream_textures.open_model_folder"
+    bl_label = "Open Model Folder"
+    bl_description = "Reveal the model file in your file browser"
+    bl_options = {"REGISTER", "INTERNAL"}
+
+    path: StringProperty(name="Path")
 
     def execute(self, context):
-        global is_downloading
-        is_downloading = True
-        f = Generator.shared().convert_original_stable_diffusion_to_diffusers(self.filepath, ModelConfig[self.model_config], self.prefer_fp16_variant)
-        def on_progress(_, response: DownloadStatus):
-            bpy.context.preferences.addons[__package__].preferences.download_file = response.file
-            bpy.context.preferences.addons[__package__].preferences.download_progress = int((response.index / response.total) * 100)
-        def on_done(future):
-            global is_downloading
-            is_downloading = False
-            fetch_installed_models()
-        def on_exception(_, exception):
-            self.report({"ERROR"}, str(exception))
-            raise exception
-        f.add_response_callback(on_progress)
-        f.add_done_callback(on_done)
-        f.add_exception_callback(on_exception)
+        if self.path and os.path.exists(self.path):
+            target = os.path.dirname(self.path) if os.path.isfile(self.path) else self.path
+            webbrowser.open(f"file://{target}")
         return {"FINISHED"}
+
 
 class Model(bpy.types.PropertyGroup):
     bl_label = "Model"
     bl_idname = "dream_textures.Model"
 
-    model: bpy.props.StringProperty(name="Model")
-    model_base: bpy.props.StringProperty()
-    downloads: bpy.props.IntProperty(name="Downloads")
-    likes: bpy.props.IntProperty(name="Likes")
-    model_type: bpy.props.EnumProperty(name="Model Type", items=[(t.name, t.name, '') for t in ModelType])
+    model: StringProperty(name="Model Path")
+    model_base: StringProperty(name="Model Name")
+    arch_label: StringProperty(name="Architecture")
+    model_type: bpy.props.EnumProperty(
+        name="Model Type",
+        items=[(t.name, t.name, "") for t in ModelType],
+    )
+
 
 class PREFERENCES_UL_ModelList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname):
-        model_name = item.model
-        is_installed = False
-        if os.path.exists(item.model):
-            model_name = os.path.basename(item.model).replace('models--', '').replace('--', '/')
-            is_installed = True
-        split = layout.split(factor=0.75)
-        split.label(text=model_name)
-        if item.downloads != -1:
-            split.label(text=str(item.downloads), icon="IMPORT")
-        if item.downloads != -1:
-            split.label(text=str(item.likes), icon="HEART")
-        if ModelType[item.model_type] != ModelType.UNKNOWN:
-            split.label(text=item.model_type.replace('_', ' ').title())
-        install_model = layout.operator(InstallModel.bl_idname, text="", icon="FILE_FOLDER" if is_installed else "IMPORT")
-        install_model.model = item.model
-        install_model.prefer_fp16_variant = data.prefer_fp16_variant
-        install_model.resume_download = data.resume_download
+        split = layout.split(factor=0.7)
+        split.label(text=item.model_base or os.path.basename(item.model))
+        label = item.arch_label
+        if not label and ModelType[item.model_type] != ModelType.UNKNOWN:
+            label = item.model_type.replace("_", " ").title()
+        split.label(text=label)
+        open_op = layout.operator(OpenModelFolder.bl_idname, text="", icon="FILE_FOLDER")
+        open_op.path = item.model
 
-def set_model_list(model_list: str, models: list):
-    getattr(bpy.context.preferences.addons[__package__].preferences, model_list).clear()
-    for model in models:
-        m = getattr(bpy.context.preferences.addons[__package__].preferences, model_list).add()
-        m.model = model.id
-        m.model_base = os.path.basename(model.id)
-        m.downloads = model.downloads
-        m.likes = model.likes
-        try:
-            m.model_type = model.model_type.name
-        except:
-            pass
 
 class checkpoint_lookup:
     _checkpoints = {}
+    _controlnets = {}
 
     @classmethod
     def get(cls, item):
+        if item in cls._checkpoints:
+            return cls._checkpoints[item]
+        return cls._controlnets.get(item, item)
+
+    @classmethod
+    def get_controlnet(cls, item):
+        if item in cls._controlnets:
+            return cls._controlnets[item]
         return cls._checkpoints.get(item, item)
+
 
 class model_lookup:
     _models = {}
+    _controlnet_models = {}
+    _scanned_dir = None
 
     @classmethod
     def get(cls, item):
-        return cls._models.get(item, None)
-
-def fetch_installed_models(blocking=True):
-    def on_done(future):
-        model_list = future.result()
-
-        model_lookup._models = { os.path.basename(model.id).replace('models--', '').replace('--', '/'): model for model in model_list }
-
-        pref = bpy.context.preferences.addons[__package__].preferences
-        checkpoint_links = ((link.path, ModelConfig[link.model_config]) for link in pref.linked_checkpoints)
-        checkpoints = {}
-        for path, config in checkpoint_links:
-            if not os.path.exists(path):
-                continue
-            if os.path.isfile(path):
-                checkpoints[os.path.basename(path)] = (path, config)
-                continue
-            for name in os.listdir(path):
-                if os.path.splitext(name)[1] not in import_extensions:
-                    continue
-                if name in checkpoints:
-                    # file linked config takes precedence over folder linked config
-                    continue
-                checkpoints[name] = (os.path.join(path, name), config)
-        checkpoint_lookup._checkpoints.clear()
-        for path, config in checkpoints.values():
-            model = HubModel(path, "", [], -1, -1, ModelType.from_config(config))
-            model_list.append(model)
-            checkpoint_lookup._checkpoints[os.path.basename(path)] = Checkpoint(path, config)
-            model_lookup._models[os.path.basename(path)] = model
-
-        set_model_list('installed_models', model_list)
-
-    future = Generator.shared().hf_list_installed_models()
-    if blocking:
-        on_done(future)
-    else:
-        future.add_done_callback(on_done)
+        if item in cls._models:
+            return cls._models[item]
+        return cls._controlnet_models.get(item, None)
 
 
-class ModelSearch(bpy.types.Operator):
-    bl_idname = "dream_textures.model_search"
-    bl_label = "Search"
-    bl_description = ("Searches Hugging Face Hub for models")
-    bl_options = {"REGISTER", "INTERNAL"}
+def _get_preferences(context=None):
+    ctx = context or bpy.context
+    if ctx is None or not hasattr(ctx, "preferences"):
+        return None
+    addon = ctx.preferences.addons.get(__package__)
+    return addon.preferences if addon is not None else None
 
-    def execute(self, context):
-        
-        return {"FINISHED"}
 
-class InstallModel(bpy.types.Operator):
-    bl_idname = "dream_textures.install_model"
-    bl_label = "Install or Open"
-    bl_description = ("Install or open a model from the cache")
-    bl_options = {"REGISTER", "INTERNAL"}
+def _populate_models_collection(pref, models):
+    pref.installed_models.clear()
+    for model in models:
+        m = pref.installed_models.add()
+        m.model = model.path
+        m.model_base = model.name
+        m.arch_label = model.arch_label
+        try:
+            m.model_type = model.model_type.name
+        except Exception:
+            m.model_type = ModelType.UNSPECIFIED_CHECKPOINT.name
 
-    model: StringProperty(name="Model ID")
-    prefer_fp16_variant: bpy.props.BoolProperty(name="", default=True)
-    resume_download: bpy.props.BoolProperty(name="", default=True)
 
-    def execute(self, context):
-        if os.path.exists(self.model):
-            if os.path.isfile(self.model):
-                webbrowser.open(f"file://{os.path.dirname(self.model)}")
-            else:
-                webbrowser.open(f"file://{self.model}")
+def fetch_installed_models(context=None, update_ui_collection=True):
+    """Scan the configured ComfyUI models directory and populate model caches."""
+    pref = _get_preferences(context)
+    if pref is None:
+        return []
+
+    raw_dir = bpy.path.abspath(pref.comfyui_models_dir) if pref.comfyui_models_dir else ""
+    models_dir = resolve_comfyui_models_dir(raw_dir) if raw_dir else ""
+
+    discovered = scan_comfyui_models_dir(models_dir) if models_dir else []
+
+    checkpoint_lookup._checkpoints.clear()
+    checkpoint_lookup._controlnets.clear()
+    model_lookup._models.clear()
+    model_lookup._controlnet_models.clear()
+    model_lookup._scanned_dir = models_dir
+
+    for model in discovered:
+        ckpt = Checkpoint(model.path, model.model_config)
+        if model.model_type == ModelType.CONTROL_NET:
+            checkpoint_lookup._controlnets[model.id] = ckpt
+            model_lookup._controlnet_models[model.id] = model
         else:
-            global is_downloading
-            is_downloading = True
-            f = Generator.shared().hf_snapshot_download(
-                self.model,
-                bpy.context.preferences.addons[__package__].preferences.hf_token,
-                "fp16" if self.prefer_fp16_variant else None,
-                self.resume_download
+            checkpoint_lookup._checkpoints[model.id] = ckpt
+            model_lookup._models[model.id] = model
+
+    if update_ui_collection:
+        try:
+            _populate_models_collection(pref, discovered)
+        except AttributeError:
+            # Blender forbids modifying ID/Preference collections inside Panel.draw().
+            # Schedule the UI collection sync on the next timer tick.
+            def _deferred_sync():
+                p = _get_preferences()
+                if p is not None:
+                    _populate_models_collection(p, discovered)
+                return None
+            bpy.app.timers.register(_deferred_sync, first_interval=0.0)
+
+    return discovered
+
+
+def ensure_models_loaded(context=None):
+    """Lazily scan ComfyUI models if not yet loaded or if the configured directory changed."""
+    pref = _get_preferences(context)
+    if pref is None:
+        return
+    raw_dir = bpy.path.abspath(pref.comfyui_models_dir) if pref.comfyui_models_dir else ""
+    models_dir = resolve_comfyui_models_dir(raw_dir) if raw_dir else ""
+    if model_lookup._scanned_dir != models_dir:
+        fetch_installed_models(context=context, update_ui_collection=False)
+
+
+def _on_comfyui_models_dir_update(self, context):
+    if self.comfyui_models_dir:
+        resolved = resolve_comfyui_models_dir(bpy.path.abspath(self.comfyui_models_dir))
+        if resolved and resolved != self.comfyui_models_dir and os.path.isdir(resolved):
+            # Avoid recursive update loop if resolve changed e.g. ComfyUI -> ComfyUI/models
+            self["comfyui_models_dir"] = resolved
+    fetch_installed_models(context)
+
+
+class SelectComfyUIModelsFolder(bpy.types.Operator):
+    bl_idname = "dream_textures.select_comfyui_models_folder"
+    bl_label = "Select ComfyUI Models Folder"
+    bl_description = "Choose your ComfyUI models folder containing 'checkpoints' and 'controlnet' subfolders"
+    bl_options = {"REGISTER", "INTERNAL"}
+
+    directory: StringProperty(
+        name="ComfyUI Models Folder",
+        description="Select your ComfyUI models directory (or ComfyUI root directory)",
+        subtype="DIR_PATH",
+    )
+    filter_folder: BoolProperty(default=True, options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        pref = _get_preferences(context)
+        if pref is not None and pref.comfyui_models_dir:
+            self.directory = pref.comfyui_models_dir
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        pref = _get_preferences(context)
+        if pref is None:
+            return {"CANCELLED"}
+
+        selected = bpy.path.abspath(self.directory)
+        resolved = resolve_comfyui_models_dir(selected)
+        if not resolved or not os.path.isdir(resolved):
+            self.report({"ERROR"}, f"Folder does not exist: {selected}")
+            return {"CANCELLED"}
+
+        pref.comfyui_models_dir = resolved
+        discovered = fetch_installed_models(context)
+        checkpoints_count = sum(1 for m in discovered if m.model_type != ModelType.CONTROL_NET)
+        controlnets_count = sum(1 for m in discovered if m.model_type == ModelType.CONTROL_NET)
+        checkpoints_dir, controlnet_dir = get_comfyui_subfolders(resolved)
+        if checkpoints_dir is None and controlnet_dir is None:
+            self.report(
+                {"WARNING"},
+                f"No 'checkpoints' or 'controlnet' subfolder found in {resolved}",
             )
-            def on_progress(_, response: DownloadStatus):
-                bpy.context.preferences.addons[__package__].preferences.download_file = response.file
-                bpy.context.preferences.addons[__package__].preferences.download_progress = int((response.index / response.total) * 100)
-            def on_done(future):
-                global is_downloading
-                is_downloading = False
-                fetch_installed_models()
-            def on_exception(_, exception):
-                self.report({"ERROR"}, str(exception))
-                raise exception
-            f.add_response_callback(on_progress)
-            f.add_done_callback(on_done)
-            f.add_exception_callback(on_exception)
+        else:
+            self.report(
+                {"INFO"},
+                f"Found {checkpoints_count} checkpoint(s) and {controlnets_count} ControlNet(s)",
+            )
         return {"FINISHED"}
 
-def _model_search(self, context):
-    def on_done(future):
-        set_model_list('model_results', future.result())
-    Generator.shared().hf_list_models(self.model_query, self.hf_token).add_done_callback(on_done)
 
-def _update_ui(self, context):
-    if hasattr(context.area, "regions"):
-        for region in context.area.regions:
-            if region.type == "UI":
-                region.tag_redraw()
-    return None
-
-def _template_model_download_progress(context, layout):
-    global is_downloading
-    preferences = context.preferences.addons[StableDiffusionPreferences.bl_idname].preferences
-    if is_downloading:
-        progress_col = layout.column()
-        progress_col.label(text=preferences.download_file)
-        progress_col.prop(preferences, "download_progress", slider=True)
-        progress_col.enabled = False
-    return is_downloading
-
-class CheckpointGroup(bpy.types.PropertyGroup):
-    bl_label = "Model"
-    bl_idname = "dream_textures.checkpoint"
-
-    path: bpy.props.StringProperty(name="Checkpoint")
-    model_config: bpy.props.EnumProperty(
-        name="Model Config",
-        items=_model_config_options
-    )
-
-class LinkCheckpoint(bpy.types.Operator, ImportHelper):
-    bl_idname = "dream_textures.link_checkpoint"
-    bl_label = "Link Checkpoint File or Folder"
-    filename_ext = ".ckpt"
-    files: CollectionProperty(
-        type=bpy.types.OperatorFileListElement,
-        options={'HIDDEN', 'SKIP_SAVE'}
-    )
-    filter_glob: bpy.props.StringProperty(
-        default=import_extensions_glob,
-        options={'HIDDEN'},
-        maxlen=255,
-    )
-    model_config: bpy.props.EnumProperty(
-        name="Model Config",
-        items=_model_config_options
-    )
-
-    def invoke(self, context, _event):
-        if os.path.isfile(self.filepath):
-            # Reset to a directory, otherwise the filename remains populated and can cause issues to select a directory if gone unnoticed.
-            self.filepath = os.path.dirname(self.filepath) + os.path.sep
-        return super().invoke(context, _event)
+class RefreshModels(bpy.types.Operator):
+    bl_idname = "dream_textures.refresh_models"
+    bl_label = "Refresh Models"
+    bl_description = "Rescan the ComfyUI models folder for checkpoints and ControlNets"
+    bl_options = {"REGISTER", "INTERNAL"}
 
     def execute(self, context):
-        pref = context.preferences.addons[__package__].preferences
-        for file in self.files:
-            path = self.filepath
-            if file.name != "":
-                path = os.path.join(os.path.dirname(path), file.name)
-
-            if not os.path.exists(path):
-                self.report({"ERROR"}, f"{path} does not exist")
-                continue
-            if os.path.isfile(path) and os.path.splitext(path)[1] not in import_extensions:
-                self.report({"ERROR"}, f"{os.path.basename(path)} is not a checkpoint")
-                continue
-
-            link = next((link for link in pref.linked_checkpoints if link.path == path), None)
-            if link is None:
-                link = pref.linked_checkpoints.add()
-                link.path = path
-            link.model_config = self.model_config
-
-        fetch_installed_models()
-
+        discovered = fetch_installed_models(context)
+        checkpoints_count = sum(1 for m in discovered if m.model_type != ModelType.CONTROL_NET)
+        controlnets_count = sum(1 for m in discovered if m.model_type == ModelType.CONTROL_NET)
+        self.report(
+            {"INFO"},
+            f"Found {checkpoints_count} checkpoint(s) and {controlnets_count} ControlNet(s)",
+        )
         return {"FINISHED"}
 
-class UnlinkCheckpoint(bpy.types.Operator):
-    bl_idname = "dream_textures.unlink_checkpoint"
-    bl_label = "Unlink Checkpoint File"
-
-    path: bpy.props.StringProperty()
-    def execute(self, context):
-        pref = context.preferences.addons[__package__].preferences
-        index = next((i for i, link in enumerate(pref.linked_checkpoints) if link.path == self.path), -1)
-        if index != -1:
-            pref.linked_checkpoints.remove(index)
-
-        fetch_installed_models()
-
-        return {"FINISHED"}
-
-class PREFERENCES_UL_CheckpointList(bpy.types.UIList):
-    def draw_item(self, context, layout, data, item, icon, active_data, active_propname):
-        split = layout.split(factor=0.75)
-        split.label(text=item.path)
-        split.label(text=ModelConfig[item.model_config].value)
-        install_model = layout.operator(InstallModel.bl_idname, text="", icon="FILE_FOLDER")
-        install_model.model = item.path
-        unlink = layout.operator(UnlinkCheckpoint.bl_idname, text="", icon="TRASH")
-        unlink.path = item.path
 
 class StableDiffusionPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
-    dream_studio_key: StringProperty(name="DreamStudio Key")
-
-    model_query: StringProperty(name="Search", update=_model_search)
-    model_results: CollectionProperty(type=Model)
-    active_model_result: bpy.props.IntProperty(name="Active Model", default=0)
-    hf_token: StringProperty(name="HuggingFace Token")
-    prefer_fp16_variant: bpy.props.BoolProperty(name="Prefer Half Precision Weights", description="Download fp16 weights if available for smaller file size. If you run with 'Half Precision' disabled, you should not use this setting", default=True)
-    resume_download: bpy.props.BoolProperty(name="Resume Incomplete Download", description="Continue an in-progress download in case if Blender was closed or connection was interrupted, otherwise incomplete files will be entirely redownloaded", default=True)
+    comfyui_models_dir: StringProperty(
+        name="ComfyUI Models Folder",
+        description="Path to your ComfyUI models folder (containing 'checkpoints' and 'controlnet' subfolders)",
+        subtype="DIR_PATH",
+        update=_on_comfyui_models_dir_update,
+    )
 
     installed_models: CollectionProperty(type=Model)
-    active_installed_model: bpy.props.IntProperty(name="Active Model", default=0)
-
-    linked_checkpoints: CollectionProperty(type=CheckpointGroup)
-    active_linked_checkpoint: bpy.props.IntProperty(name="Active Checkpoint", default=0)
-
-    download_file: bpy.props.StringProperty(name="")
-    download_progress: bpy.props.IntProperty(name="", min=0, max=100, subtype="PERCENTAGE", update=_update_ui)
-
-    model_cache = []
+    active_installed_model: IntProperty(name="Active Model", default=0)
 
     @staticmethod
     def register():
-        fetch_installed_models(False)
+        def _initial_scan():
+            fetch_installed_models()
+            return None
+        bpy.app.timers.register(_initial_scan, first_interval=0.1)
 
     def draw(self, context):
         layout = self.layout
+        ensure_models_loaded(context)
 
-        weights_installed = len(self.installed_models) > 0
+        has_dependencies = (
+            os.path.isdir(absolute_path(".python_dependencies"))
+            and len(os.listdir(absolute_path(".python_dependencies"))) > 2
+        )
 
-        if not weights_installed:
-            layout.label(text="Complete the following steps to finish setting up the addon:")
-
-        has_dependencies = len(os.listdir(absolute_path(".python_dependencies"))) > 2
         if has_dependencies:
-            if not _template_model_download_progress(context, layout):
-                conflicting_packages = ["wandb", "k_diffusion"]
-                conflicting_package_specs = {}
+            conflicting_packages = ["wandb", "k_diffusion"]
+            conflicting_package_specs = {}
+            for package in conflicting_packages:
+                spec = importlib.util.find_spec(package)
+                if spec is not None:
+                    conflicting_package_specs[package] = spec
+            if len(conflicting_package_specs) > 0:
+                conflicts_box = layout.box()
+                conflicts_box.label(text="WARNING", icon="ERROR")
+                conflicts_box.label(text=f"The following packages conflict with Dream Textures: {', '.join(conflicting_packages)}")
+                conflicts_box.label(text="You may need to run Blender as an administrator to remove these packages")
+                conflicts_box.operator(UninstallDependencies.bl_idname, text="Uninstall Conflicting Packages", icon="CANCEL").conflicts = " ".join(conflicting_packages)
+                conflicts_box.label(text="If the button above fails, you can remove the following folders manually:")
                 for package in conflicting_packages:
-                    spec = importlib.util.find_spec(package)
-                    if spec is not None:
-                        conflicting_package_specs[package] = spec
-                if len(conflicting_package_specs) > 0:
-                    conflicts_box = layout.box()
-                    conflicts_box.label(text="WARNING", icon="ERROR")
-                    conflicts_box.label(text=f"The following packages conflict with Dream Textures: {', '.join(conflicting_packages)}")
-                    conflicts_box.label(text=f"You may need to run Blender as an administrator to remove these packages")
-                    conflicts_box.operator(UninstallDependencies.bl_idname, text="Uninstall Conflicting Packages", icon="CANCEL").conflicts = ' '.join(conflicting_packages)
-                    conflicts_box.label(text=f"If the button above fails, you can remove the following folders manually:")
-                    for package in conflicting_packages:
-                        if package not in conflicting_package_specs:
-                            continue
-                        location = conflicting_package_specs[package].submodule_search_locations[0]
-                        conflicts_box.operator(OpenURL.bl_idname, text=f"Open '{location}'").url = f"file://{location}"
+                    if package not in conflicting_package_specs:
+                        continue
+                    location = conflicting_package_specs[package].submodule_search_locations[0]
+                    conflicts_box.operator(OpenURL.bl_idname, text=f"Open '{location}'").url = f"file://{location}"
 
-                if not weights_installed:
-                    default_weights_box = layout.box()
-                    default_weights_box.label(text="You need to download at least one model.")
-                    install_model = default_weights_box.operator(InstallModel.bl_idname, text="Download Stable Diffusion v2.1 (Recommended)", icon="IMPORT")
-                    install_model.model = "stabilityai/stable-diffusion-2-1"
-                    install_model.prefer_fp16_variant = self.prefer_fp16_variant
-                    install_model.resume_download = self.resume_download
+            comfy_box = layout.box()
+            comfy_box.label(text="ComfyUI Models", icon="FILE_FOLDER")
+            comfy_box.label(text="Select your ComfyUI models folder to use its checkpoints and ControlNets (.safetensors).")
 
-                search_box = layout.box()
-                search_box.label(text="Find Models", icon="SETTINGS")
-                search_box.label(text="Search Hugging Face Hub for more compatible models.")
+            action_row = comfy_box.row(align=True)
+            action_row.scale_y = 1.3
+            action_row.operator(SelectComfyUIModelsFolder.bl_idname, icon="FILE_FOLDER")
+            action_row.operator(RefreshModels.bl_idname, text="", icon="FILE_REFRESH")
 
-                search_box.prop(self, "model_query", text="", icon="VIEWZOOM")
-                
-                if len(self.model_results) > 0:
-                    search_box.template_list(PREFERENCES_UL_ModelList.__name__, "dream_textures_model_results", self, "model_results", self, "active_model_result")
+            comfy_box.prop(self, "comfyui_models_dir", text="Folder")
 
-                search_box.label(text="Some models require authentication. Provide a token to download gated models.")
+            if self.comfyui_models_dir:
+                resolved = resolve_comfyui_models_dir(bpy.path.abspath(self.comfyui_models_dir))
+                checkpoints_dir, controlnet_dir = get_comfyui_subfolders(resolved)
+                if not os.path.isdir(resolved):
+                    comfy_box.label(text="Selected folder does not exist.", icon="ERROR")
+                elif checkpoints_dir is None and controlnet_dir is None:
+                    comfy_box.label(text="No 'checkpoints' or 'controlnet' subfolder found in this folder.", icon="ERROR")
+                else:
+                    checkpoints_count = len(model_lookup._models)
+                    controlnets_count = len(model_lookup._controlnet_models)
+                    comfy_box.label(
+                        text=f"Found {checkpoints_count} checkpoint(s) and {controlnets_count} ControlNet(s)",
+                        icon="CHECKMARK" if checkpoints_count > 0 else "INFO",
+                    )
 
-                auth_row = search_box.row()
-                auth_row.prop(self, "hf_token", text="Token")
-                auth_row.operator(OpenURL.bl_idname, text="Get Your Token", icon="KEYINGSET").url = "https://huggingface.co/settings/tokens"
-                
-                search_box.prop(self, "prefer_fp16_variant")
-                search_box.prop(self, "resume_download")
+            if len(self.installed_models) > 0:
+                layout.template_list(
+                    PREFERENCES_UL_ModelList.__name__,
+                    "dream_textures_installed_models",
+                    self,
+                    "installed_models",
+                    self,
+                    "active_installed_model",
+                )
 
-            layout.template_list(PREFERENCES_UL_ModelList.__name__, "dream_textures_installed_models", self, "installed_models", self, "active_installed_model")
-            import_weights = layout.operator(ImportWeights.bl_idname, icon='IMPORT')
-            import_weights.prefer_fp16_variant = self.prefer_fp16_variant
-            layout.template_list(PREFERENCES_UL_CheckpointList.__name__, "dream_textures_linked_checkpoints", self, "linked_checkpoints", self, "active_linked_checkpoint")
-            layout.operator(LinkCheckpoint.bl_idname, icon='FOLDER_REDIRECT')
-
-            if weights_installed or len(self.dream_studio_key) > 0:
                 complete_box = layout.box()
                 complete_box.label(text="Addon Setup Complete", icon="CHECKMARK")
                 complete_box.label(text="To locate the interface:")
                 complete_box.label(text="1. Open an Image Editor or Shader Editor space")
                 complete_box.label(text="2. Enable 'View' > 'Sidebar'")
                 complete_box.label(text="3. Select the 'Dream' tab")
-            
+
             if default_presets_missing():
                 presets_box = layout.box()
                 presets_box.label(text="Default Presets", icon="PRESET")
@@ -427,13 +352,13 @@ class StableDiffusionPreferences(bpy.types.AddonPreferences):
             missing_dependencies_box.label(text="You've likely downloaded source instead of release by accident.")
             missing_dependencies_box.label(text="Follow the instructions to install for your platform.")
             missing_dependencies_box.operator(OpenLatestVersion.bl_idname, text="Download Latest Release")
-        
+
         contributors_box = layout.box()
         contributors_box.label(text="Contributors", icon="COMMUNITY")
         contributors_box.label(text="Dream Textures is made possible by the contributors on GitHub.")
         contributors_box.operator(OpenURL.bl_idname, text="See All Contributors", icon="URL").url = "https://github.com/carson-katri/dream-textures/graphs/contributors"
 
-        if context.preferences.view.show_developer_ui: # If 'Developer Extras' is enabled, show addon development tools
+        if context.preferences.view.show_developer_ui:
             developer_box = layout.box()
             developer_box.label(text="Development Tools", icon="CONSOLE")
             warn_box = developer_box.box()
@@ -443,6 +368,6 @@ class StableDiffusionPreferences(bpy.types.AddonPreferences):
             if has_dependencies:
                 warn_box = developer_box.box()
                 warn_box.label(text="Dependencies already installed. Only install below if you developing the addon", icon="CHECKMARK")
-            developer_box.prop(context.scene, 'dream_textures_requirements_path')
-            developer_box.operator_context = 'INVOKE_DEFAULT'
+            developer_box.prop(context.scene, "dream_textures_requirements_path")
+            developer_box.operator_context = "INVOKE_DEFAULT"
             developer_box.operator(InstallDependencies.bl_idname, icon="CONSOLE")

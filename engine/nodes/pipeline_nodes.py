@@ -20,14 +20,19 @@ class NodeSocketControlNet(bpy.types.NodeSocket):
     bl_idname = "NodeSocketControlNet"
     bl_label = "ControlNet Socket"
 
-    def __init__(self):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.link_limit = 0
 
     def draw(self, context, layout, node, text):
         layout.label(text=text)
 
     def draw_color(self, context, node):
-        return (0.63, 0.63, 0.63, 1)
+        return (0.63, 0.63, 0.63, 1.0)
+
+    @classmethod
+    def draw_color_simple(cls):
+        return (0.63, 0.63, 0.63, 1.0)
 
 class ControlType(enum.IntEnum):
     DEPTH = 1

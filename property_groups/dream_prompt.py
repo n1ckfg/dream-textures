@@ -2,7 +2,6 @@ import bpy
 from bpy.props import FloatProperty, IntProperty, EnumProperty, BoolProperty, StringProperty, IntVectorProperty, CollectionProperty
 import os
 import sys
-from typing import _AnnotatedAlias
 
 from ..generator_process.actions.detect_seamless import SeamlessAxes
 from ..generator_process.actions.prompt_to_image import Optimizations, Scheduler, StepPreviewMode
@@ -17,11 +16,18 @@ from functools import reduce
 from .. import api
 from ..image_utils import bpy_to_np, grayscale
 
+_scheduler_options_cache = []
+_model_options_cache = []
+_backend_options_cache = []
+
+
 def scheduler_options(self, context):
-    return [
+    global _scheduler_options_cache
+    _scheduler_options_cache = [
         (scheduler, scheduler, '')
         for scheduler in self.get_backend().list_schedulers(context)
     ]
+    return _scheduler_options_cache
 
 step_preview_mode_options = [(mode.value, mode.value, '') for mode in StepPreviewMode]
 
@@ -74,21 +80,25 @@ def modify_action_source_type(self, context):
     ]
 
 def model_options(self, context):
-    return [
+    global _model_options_cache
+    _model_options_cache = [
         None if model is None else (model.id, model.name, model.description)
         for model in self.get_backend().list_models(context)
     ]
+    return _model_options_cache
 
 def _model_update(self, context):
     options = [m for m in model_options(self, context) if m is not None]
     if self.model == '' and len(options) > 0:
-        self.model = options[0]
+        self.model = options[0][0]
 
 def backend_options(self, context):
-    return [
+    global _backend_options_cache
+    _backend_options_cache = [
         (backend._id(), backend.name if hasattr(backend, "name") else backend.__name__, backend.description if hasattr(backend, "description") else "")
         for backend in api.Backend._list_backends()
     ]
+    return _backend_options_cache
 
 def seed_clamp(self, ctx):
     # clamp seed right after input to make it clear what the limits are

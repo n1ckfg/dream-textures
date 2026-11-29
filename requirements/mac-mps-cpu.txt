@@ -1,11 +1,12 @@
-diffusers==0.27.2
+diffusers>=0.27.2
+safetensors
 invisible-watermark
 transformers
 accelerate
 huggingface_hub>=0.19.3
 controlnet-aux==0.0.7
 
-torch==2.3.1
+torch>=2.3.1
 
 # Original SD checkpoint conversion
 pytorch-lightning
@@ -14,5 +15,5 @@ omegaconf
 
 scipy # LMSDiscreteScheduler
 
-opencolorio==2.3.2 # color management
+opencolorio>=2.3.2 # color management
 matplotlib
