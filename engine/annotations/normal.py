@@ -65,9 +65,9 @@ void main()
 
                 def render_mesh(mesh, transform):
                     smooth_shader = normals_shader(smooth=True)
-                    smooth_shader.uniform_float("ModelViewMatrix", gpu.matrix.get_model_view_matrix())
                     flat_shader = normals_shader(smooth=False)
-                    flat_shader.uniform_float("ModelViewMatrix", gpu.matrix.get_model_view_matrix())
+                    mv_matrix = gpu.matrix.get_model_view_matrix()
+                    mvp_matrix = gpu.matrix.get_projection_matrix() @ mv_matrix
                     mesh.transform(transform)
                     
                     bm = bmesh.new()
@@ -85,6 +85,8 @@ void main()
                         
                         shader = smooth_shader if smooth else flat_shader
                         shader.bind()
+                        shader.uniform_float("ModelViewMatrix", mv_matrix)
+                        shader.uniform_float("ModelViewProjectionMatrix", mvp_matrix)
                         batch = batch_for_shader(
                             shader, 'TRIS',
                             {"position": vertices, "normal": normals},

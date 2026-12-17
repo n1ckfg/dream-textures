@@ -41,10 +41,18 @@ class NodeExecutionContext:
                 match node.type:
                     case 'GROUP_INPUT':
                         self.start(node)
-                        result = {
-                            input.name: input.default_value
-                            for input in self.depsgraph.scene.dream_textures_render_engine.node_tree.inputs
-                        }
+                        nt = self.depsgraph.scene.dream_textures_render_engine.node_tree
+                        if hasattr(nt, "interface"):
+                            result = {
+                                item.name: getattr(item, "default_value", None)
+                                for item in nt.interface.items_tree
+                                if item.item_type == 'SOCKET' and item.in_out == 'INPUT'
+                            }
+                        else:
+                            result = {
+                                input.name: input.default_value
+                                for input in nt.inputs
+                            }
                     case 'GROUP_OUTPUT':
                         self.start(node)
                         result = [

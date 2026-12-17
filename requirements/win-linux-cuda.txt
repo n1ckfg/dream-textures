@@ -1,4 +1,5 @@
 diffusers==0.43.0
+safetensors
 invisible-watermark
 transformers==5.27.1
 accelerate==1.16.0

@@ -121,7 +121,6 @@ def inpaint(
                 guidance_scale=cfg_scale,
                 generator=generator,
                 callback_on_step_end=callback,
-                callback_steps=1,
                 output_type="np"
             )
             

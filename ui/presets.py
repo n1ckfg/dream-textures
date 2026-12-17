@@ -2,7 +2,6 @@ import bpy
 from bpy.types import Panel, Operator, Menu
 from bl_operators.presets import AddPresetBase
 from bl_ui.utils import PresetPanel
-from typing import _AnnotatedAlias
 import os
 import shutil
 from ..absolute_path import absolute_path

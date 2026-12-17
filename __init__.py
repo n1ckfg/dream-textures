@@ -15,8 +15,8 @@ bl_info = {
     "name": "Dream Textures",
     "author": "Dream Textures contributors",
     "description": "Use Stable Diffusion to generate unique textures straight from the shader editor.",
-    "blender": (3, 1, 0),
-    "version": (0, 4, 1),
+    "blender": (5, 0, 0),
+    "version": (0, 5, 0),
     "location": "Image Editor -> Sidebar -> Dream",
     "category": "Paint"
 }

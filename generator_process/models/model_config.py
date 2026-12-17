@@ -6,21 +6,24 @@ from ...absolute_path import absolute_path
 class ModelConfig(enum.Enum):
     AUTO_DETECT = "auto-detect"
     STABLE_DIFFUSION_1 = "v1"
+    STABLE_DIFFUSION_1_INPAINTING = "v1 (inpainting)"
     STABLE_DIFFUSION_2_BASE = "v2 (512, epsilon)"
     STABLE_DIFFUSION_2 = "v2 (768, v_prediction)"
     STABLE_DIFFUSION_2_DEPTH = "v2 (depth)"
     STABLE_DIFFUSION_2_INPAINTING = "v2 (inpainting)"
     STABLE_DIFFUSION_XL_BASE = "XL (base)"
+    STABLE_DIFFUSION_XL_INPAINTING = "XL (inpainting)"
     STABLE_DIFFUSION_XL_REFINER = "XL (refiner)"
     CONTROL_NET_1_5 = "1.5 (ControlNet)"
     CONTROL_NET_2_1 = "2.1 (ControlNet)"
+    CONTROL_NET_XL = "XL (ControlNet)"
 
     @property
     def original_config(self):
         match self:
-            case ModelConfig.AUTO_DETECT:
+            case ModelConfig.AUTO_DETECT | ModelConfig.CONTROL_NET_XL:
                 return None
-            case ModelConfig.STABLE_DIFFUSION_1:
+            case ModelConfig.STABLE_DIFFUSION_1 | ModelConfig.STABLE_DIFFUSION_1_INPAINTING:
                 return absolute_path("sd_configs/v1-inference.yaml")
             case ModelConfig.STABLE_DIFFUSION_2_BASE:
                 return absolute_path("sd_configs/v2-inference.yaml")
@@ -30,7 +33,7 @@ class ModelConfig(enum.Enum):
                 return absolute_path("sd_configs/v2-midas-inference.yaml")
             case ModelConfig.STABLE_DIFFUSION_2_INPAINTING:
                 return absolute_path("sd_configs/v2-inpainting-inference.yaml")
-            case ModelConfig.STABLE_DIFFUSION_XL_BASE:
+            case ModelConfig.STABLE_DIFFUSION_XL_BASE | ModelConfig.STABLE_DIFFUSION_XL_INPAINTING:
                 return absolute_path("sd_configs/sd_xl_base.yaml")
             case ModelConfig.STABLE_DIFFUSION_XL_REFINER:
                 return absolute_path("sd_configs/sd_xl_refiner.yaml")
@@ -48,13 +51,15 @@ class ModelConfig(enum.Enum):
                 return None
             case ModelConfig.STABLE_DIFFUSION_2_DEPTH:
                 return diffusers.StableDiffusionDepth2ImgPipeline
-            case ModelConfig.STABLE_DIFFUSION_2_INPAINTING:
+            case ModelConfig.STABLE_DIFFUSION_1_INPAINTING | ModelConfig.STABLE_DIFFUSION_2_INPAINTING:
                 return diffusers.StableDiffusionInpaintPipeline
             case ModelConfig.STABLE_DIFFUSION_XL_BASE:
                 return diffusers.StableDiffusionXLPipeline
+            case ModelConfig.STABLE_DIFFUSION_XL_INPAINTING:
+                return diffusers.StableDiffusionXLInpaintPipeline
             case ModelConfig.STABLE_DIFFUSION_XL_REFINER:
                 return diffusers.StableDiffusionXLImg2ImgPipeline
-            case ModelConfig.CONTROL_NET_1_5 | ModelConfig.CONTROL_NET_2_1:
+            case ModelConfig.CONTROL_NET_1_5 | ModelConfig.CONTROL_NET_2_1 | ModelConfig.CONTROL_NET_XL:
                 return diffusers.ControlNetModel
             case _:
                 return diffusers.StableDiffusionPipeline

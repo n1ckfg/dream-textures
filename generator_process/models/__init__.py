@@ -3,5 +3,6 @@ from .image_generation_result import *
 from .model_config import *
 from .model_type import *
 from .optimizations import *
+from .safetensors_utils import *
 from .scheduler import *
 from .upscale_tiler import *

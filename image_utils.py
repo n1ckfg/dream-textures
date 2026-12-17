@@ -222,6 +222,9 @@ def srgb_to_linear(array: NDArray) -> NDArray:
     return linear
 
 
+_LINEAR_COLOR_SPACES = {"Linear", "Linear Rec.709", "Raw", "Non-Color"}
+
+
 @RunInSubprocess.when_raised
 def color_transform(array: NDArray, from_color_space: str, to_color_space: str, *, clamp_srgb=True) -> NDArray:
     """
@@ -234,10 +237,11 @@ def color_transform(array: NDArray, from_color_space: str, to_color_space: str, 
     Returns: Pixel values in `to_color_space`. The image will be converted to RGB/RGBA float32 for most transforms.
         Transforms between linear and sRGB may remain grayscale and keep the original DType if it was floating point.
     """
-    # Blender handles Raw and Non-Color images as if they were in Linear color space.
-    if from_color_space in ["Raw", "Non-Color"]:
+    # Blender handles Raw and Non-Color images as if they were in Linear color space,
+    # and Blender 4+/5 names the linear Rec.709 color space "Linear Rec.709".
+    if from_color_space in _LINEAR_COLOR_SPACES:
         from_color_space = "Linear"
-    if to_color_space in ["Raw", "Non-Color"]:
+    if to_color_space in _LINEAR_COLOR_SPACES:
         to_color_space = "Linear"
 
     if from_color_space == to_color_space:
@@ -252,6 +256,10 @@ def color_transform(array: NDArray, from_color_space: str, to_color_space: str, 
 
     import PyOpenColorIO as OCIO
     config = OCIO.Config.CreateFromFile(OCIO_CONFIG)
+    if from_color_space == "Linear" and config.getColorSpace(from_color_space) is None:
+        from_color_space = OCIO.ROLE_SCENE_LINEAR
+    if to_color_space == "Linear" and config.getColorSpace(to_color_space) is None:
+        to_color_space = OCIO.ROLE_SCENE_LINEAR
     proc = config.getProcessor(from_color_space, to_color_space).getDefaultCPUProcessor()
     # OCIO requires RGB/RGBA float32.
     # There is a channel agnostic apply(), but I can't seem to get it to work.
@@ -359,7 +367,9 @@ def render_color_transform(
         group.appendTransform(display_view_transform)
 
         if color_space is not None:
-            group.appendTransform(OCIO.ColorSpaceTransform(input_colorspace if display == "None" else display, color_space))
+            src_space = input_colorspace if display == "None" else display
+            if src_space != color_space:
+                group.appendTransform(OCIO.ColorSpaceTransform(src_space, color_space))
 
         # Gamma
         if exponent != 1:
@@ -617,7 +627,13 @@ def np_to_bpy(array: NDArray, name=None, existing_image=None, float_buffer=None,
     else:
         image = existing_image
         image.name = name
-    image.colorspace_settings.name = color_space
+    try:
+        image.colorspace_settings.name = color_space
+    except TypeError:
+        if color_space == "Linear":
+            image.colorspace_settings.name = "Linear Rec.709"
+        else:
+            raise
 
     # adjust array pixels to fit into image
     if array.ndim == 4:
@@ -677,7 +693,7 @@ def np_to_render_pass(
     if inverse_color_management:
         array = scene_color_transform(array, inverse=True, color_space=color_space)
     elif color_space is not None:
-        array = color_transform(color_space, "Linear")
+        array = color_transform(array, color_space, "Linear")
     if channels(array) != render_pass.channels:
         match render_pass.channels:
             case 1:

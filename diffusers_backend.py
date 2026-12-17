@@ -11,15 +11,24 @@ from .generator_process import Generator
 from .generator_process.future import Future
 from .generator_process.models import CPUOffload, ModelType, Optimizations, Scheduler
 
-from .preferences import checkpoint_lookup, StableDiffusionPreferences, _template_model_download_progress, InstallModel, model_lookup
+from .preferences import (
+    RefreshModels,
+    SelectComfyUIModelsFolder,
+    checkpoint_lookup,
+    ensure_models_loaded,
+    model_lookup,
+)
 
-from functools import reduce
+_sdxl_refiner_enum_cache = []
+
 
 def _convert_models(models):
-    return [
+    global _sdxl_refiner_enum_cache
+    _sdxl_refiner_enum_cache = [
         None if model is None else (model.id, model.name, model.description)
         for model in models
     ]
+    return _sdxl_refiner_enum_cache
 
 class DiffusersBackend(Backend):
     name = "HuggingFace Diffusers"
@@ -80,38 +89,34 @@ class DiffusersBackend(Backend):
     sdxl_refiner_model: EnumProperty(name="SDXL Refiner Model", items=lambda self, context: _convert_models(self.list_models(context)), description="Specify which model to use as a refiner")
 
     def list_models(self, context):
-        def model_case(model, i):
-            return Model(
-                name=model.model_base.replace('models--', '').replace('--', '/'),
-                description=ModelType[model.model_type].name,
-                id=model.model_base.replace('models--', '').replace('--', '/')
-            )
-        models = {}
-        for i, model in enumerate(context.preferences.addons[StableDiffusionPreferences.bl_idname].preferences.installed_models):
-            if model.model_type in {ModelType.CONTROL_NET.name, ModelType.UNKNOWN.name}:
+        ensure_models_loaded(context)
+        groups = {}
+        for m in model_lookup._models.values():
+            if m.model_type in {ModelType.CONTROL_NET, ModelType.UNKNOWN}:
                 continue
-            if model.model_type not in models:
-                models[model.model_type] = [model_case(model, i)]
-            else:
-                models[model.model_type].append(model_case(model, i))
-        return reduce(
-            lambda a, b: a + [None] + sorted(b, key=lambda m: m.id),
-            [
-                models[group]
-                for group in sorted(models.keys())
-            ],
-            []
-        )
-    
+            item = Model(
+                name=m.name,
+                description=m.arch_label or m.model_type.name,
+                id=m.id,
+            )
+            groups.setdefault(m.model_type.name, []).append(item)
+
+        result = []
+        for group in sorted(groups.keys()):
+            if result:
+                result.append(None)
+            result.extend(sorted(groups[group], key=lambda item: item.id.lower()))
+        return result
+
     def list_controlnet_models(self, context):
+        ensure_models_loaded(context)
         return [
             Model(
-                name=model.model_base.replace('models--', '').replace('--', '/'),
-                description="ControlNet",
-                id=model.model_base.replace('models--', '').replace('--', '/')
+                name=m.name,
+                description=m.arch_label or "ControlNet",
+                id=m.id,
             )
-            for model in context.preferences.addons[StableDiffusionPreferences.bl_idname].preferences.installed_models
-            if model.model_type == ModelType.CONTROL_NET.name
+            for m in sorted(model_lookup._controlnet_models.values(), key=lambda item: item.id.lower())
         ]
 
     def list_schedulers(self, context) -> List[str]:
@@ -156,7 +161,7 @@ class DiffusersBackend(Backend):
                 if len(arguments.control_nets) > 0:
                     future = gen.control_net(
                         **common_kwargs,
-                        control_net=[checkpoint_lookup.get(c.model) for c in arguments.control_nets],
+                        control_net=[checkpoint_lookup.get_controlnet(c.model) for c in arguments.control_nets],
                         control=[c.image for c in arguments.control_nets],
                         controlnet_conditioning_scale=[c.strength for c in arguments.control_nets],
                         image=None,
@@ -172,7 +177,7 @@ class DiffusersBackend(Backend):
                 if len(arguments.control_nets) > 0:
                     future = gen.control_net(
                         **common_kwargs,
-                        control_net=[c.model for c in arguments.control_nets],
+                        control_net=[checkpoint_lookup.get_controlnet(c.model) for c in arguments.control_nets],
                         control=[c.image for c in arguments.control_nets],
                         controlnet_conditioning_scale=[c.strength for c in arguments.control_nets],
                         image=image,
@@ -196,7 +201,7 @@ class DiffusersBackend(Backend):
                 if len(arguments.control_nets) > 0:
                     future = gen.control_net(
                         **common_kwargs,
-                        control_net=[c.model for c in arguments.control_nets],
+                        control_net=[checkpoint_lookup.get_controlnet(c.model) for c in arguments.control_nets],
                         control=[c.image for c in arguments.control_nets],
                         controlnet_conditioning_scale=[c.strength for c in arguments.control_nets],
                         image=image,
@@ -249,31 +254,39 @@ class DiffusersBackend(Backend):
         future.add_done_callback(on_done)
 
     def validate(self, arguments: GenerationArguments):
+        ensure_models_loaded()
+        if len(model_lookup._models) == 0:
+            raise FixItError(
+                "No checkpoints found.\nSelect your ComfyUI models folder to load checkpoints and ControlNets.",
+                FixItError.RunOperator(
+                    "Select ComfyUI Models Folder",
+                    SelectComfyUIModelsFolder.bl_idname,
+                    lambda _: None,
+                ),
+            )
         model = None if arguments.model is None else model_lookup.get(arguments.model.id)
         if model is None:
             raise FixItError("No model selected.", FixItError.ChangeProperty("model"))
-        else:
-            if not model.model_type.matches_task(arguments.task):
-                class DownloadModel(FixItError.Solution):
-                    def _draw(self, dream_prompt, context, layout):
-                        if not _template_model_download_progress(context, layout):
-                            target_model_type = ModelType.from_task(arguments.task)
-                            if target_model_type is not None:
-                                install_model = layout.operator(InstallModel.bl_idname, text=f"Download {target_model_type.recommended_model()} (Recommended)", icon="IMPORT")
-                                install_model.model = target_model_type.recommended_model()
-                                install_model.prefer_fp16_revision = context.preferences.addons[StableDiffusionPreferences.bl_idname].preferences.prefer_fp16_revision
-                model_task_description = f"""Incorrect model type selected for {type(arguments.task).name().replace('_', ' ').lower()} tasks.
-The selected model is for {model.model_type.name.replace('_', ' ').lower()}."""
-                if not any(m.model_type.matches_task(arguments.task) for m in model_lookup._models.values()):
-                    raise FixItError(
-                        message=model_task_description + "\nYou do not have any compatible models downloaded:",
-                        solution=DownloadModel()
-                    )
-                else:
-                    raise FixItError(
-                        message=model_task_description + "\nSelect a different model below.",
-                        solution=FixItError.ChangeProperty("model")
-                    )
+        if not model.model_type.matches_task(arguments.task):
+            model_task_description = (
+                f"Incorrect model type selected for {type(arguments.task).name().replace('_', ' ').lower()} tasks.\n"
+                f"The selected model is for {model.model_type.name.replace('_', ' ').lower()}."
+            )
+            if not any(m.model_type.matches_task(arguments.task) for m in model_lookup._models.values()):
+                raise FixItError(
+                    message=model_task_description
+                    + "\nAdd a compatible .safetensors checkpoint to your ComfyUI checkpoints folder and refresh.",
+                    solution=FixItError.RunOperator(
+                        "Refresh Models",
+                        RefreshModels.bl_idname,
+                        lambda _: None,
+                    ),
+                )
+            else:
+                raise FixItError(
+                    message=model_task_description + "\nSelect a different model below.",
+                    solution=FixItError.ChangeProperty("model"),
+                )
 
     def draw_advanced(self, layout, context):
         layout.prop(self, "use_sdxl_refiner")

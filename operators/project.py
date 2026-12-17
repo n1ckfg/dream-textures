@@ -154,10 +154,16 @@ def dream_texture_projection_panels():
                         r.operator(ProjectDreamTexture.bl_idname, icon="MOD_UVPROJECT")
                         r.enabled = context.object is not None and context.object.mode == 'EDIT'
                 else:
-                    disabled_row = row.row(align=True)
-                    disabled_row.use_property_split = True
-                    disabled_row.prop(context.scene, 'dream_textures_progress', slider=True)
-                    disabled_row.enabled = False
+                    if bpy.app.version[0] >= 4:
+                        progress = context.scene.dream_textures_progress
+                        progress_max = bpy.types.Scene.dream_textures_progress.keywords.get('max', 0)
+                        if progress_max > 0:
+                            row.progress(text=f"{progress} / {progress_max}", factor=progress / progress_max)
+                    else:
+                        disabled_row = row.row(align=True)
+                        disabled_row.use_property_split = True
+                        disabled_row.prop(context.scene, 'dream_textures_progress', slider=True)
+                        disabled_row.enabled = False
                 row.operator(ReleaseGenerator.bl_idname, icon="X", text="")
                 
                 # Validation
@@ -229,11 +235,12 @@ void main()
                 {"src_uv": src_uv, "dest_uv": dest_uv},
                 indices=vertices,
             )
+            shader.bind()
             shader.uniform_sampler("image", texture)
             batch.draw(shader)
-        projected = np.array(fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list())
+        projected = np.array(fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list(), dtype=np.float32)
     offscreen.free()
-    dest.pixels[:] = projected.ravel()
+    dest.pixels.foreach_set(projected.ravel())
 
 class ProjectDreamTexture(bpy.types.Operator):
     bl_idname = "shade.dream_texture_project"
@@ -315,7 +322,8 @@ class ProjectDreamTexture(bpy.types.Operator):
         context.scene.dream_textures_info = "Generating UVs and materials..."
         
         material = bpy.data.materials.new(name="diffused-material")
-        material.use_nodes = True
+        if bpy.app.version < (5, 0, 0) and hasattr(material, "use_nodes"):
+            material.use_nodes = True
         image_texture_node = material.node_tree.nodes.new("ShaderNodeTexImage")
         principled_node = next((n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'))
         material.node_tree.links.new(image_texture_node.outputs[0], principled_node.inputs[0])

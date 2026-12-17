@@ -2,7 +2,7 @@ import bpy
 from .dream_texture import create_panel, prompt_panel, advanced_panel
 from ...property_groups.dream_prompt import backend_options
 from ...generator_process.models import ModelType
-from ...preferences import StableDiffusionPreferences
+from ...preferences import model_lookup, ensure_models_loaded
 
 class RenderPropertiesPanel(bpy.types.Panel):
     """Panel for Dream Textures render properties"""
@@ -39,14 +39,12 @@ class RenderPropertiesPanel(bpy.types.Panel):
                 box.use_property_split = False
                 box.prop(context.view_layer, "use_pass_z")
             
-            models = list(filter(
-                lambda m: m.model_base == context.scene.dream_textures_render_properties_prompt.model,
-                context.preferences.addons[StableDiffusionPreferences.bl_idname].preferences.installed_models
-            ))
-            if len(models) > 0 and ModelType[models[0].model_type] != ModelType.DEPTH:
+            ensure_models_loaded(context)
+            selected_model = model_lookup.get(context.scene.dream_textures_render_properties_prompt.model)
+            if selected_model is not None and selected_model.model_type not in (ModelType.DEPTH, ModelType.UNSPECIFIED_CHECKPOINT):
                 box = layout.box()
                 box.label(text="Unsupported model", icon="ERROR")
-                box.label(text="Select a depth model, such as 'stabilityai/stable-diffusion-2-depth'")
+                box.label(text="Select a depth-compatible checkpoint from your ComfyUI models folder")
 
 def render_properties_panels():
     yield RenderPropertiesPanel

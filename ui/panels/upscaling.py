@@ -1,3 +1,4 @@
+import bpy
 from bpy.types import Panel
 from ...prompt_engineering import *
 from ...operators.upscale import Upscale, get_source_image
@@ -94,10 +95,16 @@ def upscaling_panels():
                             icon="FULLSCREEN_ENTER"
                         )
                 else:
-                    disabled_row = row.row(align=True)
-                    disabled_row.use_property_split = True
-                    disabled_row.prop(context.scene, 'dream_textures_progress', slider=True)
-                    disabled_row.enabled = False
+                    if bpy.app.version[0] >= 4:
+                        progress = context.scene.dream_textures_progress
+                        progress_max = bpy.types.Scene.dream_textures_progress.keywords.get('max', 0)
+                        if progress_max > 0:
+                            row.progress(text=f"{progress} / {progress_max}", factor=progress / progress_max)
+                    else:
+                        disabled_row = row.row(align=True)
+                        disabled_row.use_property_split = True
+                        disabled_row.prop(context.scene, 'dream_textures_progress', slider=True)
+                        disabled_row.enabled = False
                 row.operator(ReleaseGenerator.bl_idname, icon="X", text="")
         yield UpscalingPanel
         advanced_panels = [*create_panel(space_type, 'UI', UpscalingPanel.bl_idname, advanced_panel, lambda context: context.scene.dream_textures_upscale_prompt)]

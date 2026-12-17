@@ -6,11 +6,16 @@ from ..diffusers_backend import DiffusersBackend
 from ..generator_process import Generator
 from ..generator_process.models.optimizations import Optimizations
 
+_control_net_options_cache = []
+
+
 def control_net_options(self, context):
-    return [
+    global _control_net_options_cache
+    _control_net_options_cache = [
         None if model is None else (model.id, model.name, model.description)
         for model in context.scene.dream_textures_prompt.get_backend().list_controlnet_models(context)
     ]
+    return _control_net_options_cache
 
 PROCESSOR_IDS = [
     ("none", "None", "No pre-processing"),
@@ -65,7 +70,11 @@ class ControlNetsAddMenu(bpy.types.Menu):
     def draw(self, context):
         layout = self.layout
 
-        for model in control_net_options(self, context):
+        models = control_net_options(self, context)
+        if not models:
+            layout.label(text="No ControlNets found in ComfyUI models folder")
+            return
+        for model in models:
             if model is None:
                 layout.separator()
             else:
