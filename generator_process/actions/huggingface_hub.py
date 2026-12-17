@@ -41,19 +41,22 @@ def hf_list_models(
         setattr(self, "huggingface_hub_api", api)
 
     models = api.list_models(
-        tags="diffusers",
+        filter="diffusers",
         search=query,
-        token=token,
+        token=token or None,
     )
     return [
-        Model(m.id, m.author or "", m.tags, m.likes if hasattr(m, "likes") else 0, getattr(m, "downloads", -1), ModelType.UNKNOWN)
+        Model(m.id, getattr(m, "author", None) or "", getattr(m, "tags", []) or [], m.likes if hasattr(m, "likes") else 0, getattr(m, "downloads", -1) or -1, ModelType.UNKNOWN)
         for m in models
-        if m.id is not None and m.tags is not None and 'diffusers' in (m.tags or {})
+        if m.id is not None
     ]
 
 def hf_list_installed_models(self) -> list[Model]:
     from huggingface_hub.constants import HF_HUB_CACHE
-    from diffusers.utils.hub_utils import old_diffusers_cache
+    try:
+        from diffusers.utils.hub_utils import old_diffusers_cache
+    except ImportError:
+        old_diffusers_cache = None
 
     def list_dir(cache_dir):
         if not os.path.exists(cache_dir):
@@ -111,9 +114,10 @@ def hf_list_installed_models(self) -> list[Model]:
         ]
     new_cache_list = list_dir(HF_HUB_CACHE)
     model_ids = [os.path.basename(m.id) for m in new_cache_list]
-    for model in list_dir(old_diffusers_cache):
-        if os.path.basename(model.id) not in model_ids:
-            new_cache_list.append(model)
+    if old_diffusers_cache is not None:
+        for model in list_dir(old_diffusers_cache):
+            if os.path.basename(model.id) not in model_ids:
+                new_cache_list.append(model)
     return new_cache_list
 
 @dataclass
@@ -126,8 +130,9 @@ class DownloadStatus:
     def hook_download_tqdm(cls, future):
         from huggingface_hub import utils, file_download
         progresses = set()
+        base_tqdm = getattr(file_download, "base_tqdm", utils.tqdm)
 
-        class future_tqdm(utils.tqdm):
+        class future_tqdm(base_tqdm):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, **kwargs)
                 self.progress()
@@ -151,7 +156,10 @@ class DownloadStatus:
                         # only show download status of most complete file
                         return
                 future.add_response(cls(f"{count} file{'' if count == 1 else 's'}: {self.desc}", self.n, self.total))
+        if hasattr(file_download, "base_tqdm"):
+            file_download.base_tqdm = future_tqdm
         file_download.tqdm = future_tqdm
+        utils.tqdm = future_tqdm
 
 def hf_snapshot_download(
     self,
@@ -160,26 +168,64 @@ def hf_snapshot_download(
     variant: str | None = None,
     resume_download=True
 ):
-    from huggingface_hub import snapshot_download, repo_info
-    from diffusers import StableDiffusionPipeline
+    from huggingface_hub import HfApi, snapshot_download
     from diffusers.pipelines.pipeline_utils import variant_compatible_siblings
 
     future = Future()
     yield future
     DownloadStatus.hook_download_tqdm(future)
 
-    info = repo_info(model, token=token)
+    api = HfApi()
+    source_model = model
+    try:
+        info = api.repo_info(source_model, token=token or None)
+    except Exception:
+        mirrors = {
+            "stabilityai/stable-diffusion-2-1": "sd2-community/stable-diffusion-2-1",
+        }
+        mirror = mirrors.get(model)
+        if mirror is None:
+            raise
+        print(f"Repository {model} unavailable, downloading from mirror {mirror}")
+        source_model = mirror
+        info = api.repo_info(source_model, token=token or None)
     files = [file.rfilename for file in info.siblings]
 
     if "model_index.json" in files:
         # check if the variant files are available before trying to download them
         _, variant_files = variant_compatible_siblings(files, variant=variant)
-        StableDiffusionPipeline.download(
-            model,
-            token=token,
-            variant=variant if len(variant_files) > 0 else None,
-            resume_download=resume_download,
+        selected_variant = variant if len(variant_files) > 0 else None
+        usable_files, _ = variant_compatible_siblings(files, variant=selected_variant)
+
+        component_weights = {}
+        for name in usable_files:
+            if name.endswith((".safetensors", ".bin")):
+                component = os.path.dirname(name)
+                component_weights.setdefault(component, set()).add(name)
+        weight_files = set()
+        for component, names in component_weights.items():
+            safetensors = {name for name in names if name.endswith(".safetensors")}
+            weight_files.update(safetensors or names)
+
+        config_files = {
+            name for name in files
+            if name.endswith((".json", ".txt", ".model"))
+        }
+        allow_patterns = sorted(config_files | weight_files)
+        snapshot_download(
+            source_model,
+            token=token or None,
+            allow_patterns=allow_patterns,
         )
+        if source_model != model:
+            import shutil
+            from huggingface_hub.constants import HF_HUB_CACHE
+            src = os.path.join(HF_HUB_CACHE, "--".join(["models", *source_model.split("/")]))
+            dst = os.path.join(HF_HUB_CACHE, "--".join(["models", *model.split("/")]))
+            if os.path.exists(dst):
+                shutil.rmtree(src, ignore_errors=True)
+            else:
+                shutil.move(src, dst)
     elif "config.json" in files:
         # individual model, such as controlnet or vae
 
@@ -196,8 +242,7 @@ def hf_snapshot_download(
 
         snapshot_download(
             model,
-            token=token,
-            resume_download=resume_download,
+            token=token or None,
             allow_patterns=["config.json", weights]
         )
     else:

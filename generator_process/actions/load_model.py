@@ -185,7 +185,10 @@ def _load_pipeline(cache, model, model_class, half_precision, scheduler, **kwarg
 def load_model(self, model_class, model, optimizations, scheduler, controlnet=None, sdxl_refiner_model=None, **kwargs):
     import torch
     from diffusers import StableDiffusionXLPipeline, AutoPipelineForImage2Image
-    from diffusers.pipelines.controlnet.multicontrolnet import MultiControlNetModel
+    try:
+        from diffusers import MultiControlNetModel
+    except ImportError:
+        from diffusers.pipelines.controlnet.multicontrolnet import MultiControlNetModel
 
     device = self.choose_device(optimizations)
     half_precision = optimizations.can_use_half(device)
