@@ -4,6 +4,7 @@ from ...property_groups.dream_prompt import backend_options
 from ...generator_process.models import ModelType
 from ...preferences import model_lookup, ensure_models_loaded
 from ...property_groups.temporal import draw_temporal_settings
+from ...render_pass import EEVEE_ENGINES, SUPPORTED_RENDER_PASS_ENGINES, EEVEE_OUTPUT_IMAGE_NAME
 
 class RenderPropertiesPanel(bpy.types.Panel):
     """Panel for Dream Textures render properties"""
@@ -16,7 +17,7 @@ class RenderPropertiesPanel(bpy.types.Panel):
 
     @classmethod
     def poll(self, context):
-        return context.scene.render.engine == 'CYCLES'
+        return context.scene.render.engine in SUPPORTED_RENDER_PASS_ENGINES
 
     def draw_header(self, context):
         self.layout.prop(context.scene, "dream_textures_render_properties_enabled", text="")
@@ -32,6 +33,11 @@ class RenderPropertiesPanel(bpy.types.Panel):
         layout.prop(context.scene.dream_textures_render_properties_prompt, 'model')
         layout.prop(context.scene.dream_textures_render_properties_prompt, "strength")
         layout.prop(context.scene, "dream_textures_render_properties_pass_inputs")
+        if context.scene.render.engine in EEVEE_ENGINES:
+            layout.prop(context.scene, "dream_textures_eevee_overwrite_output")
+            box = layout.box()
+            box.use_property_split = False
+            box.label(text=f"EEVEE output writes to '{EEVEE_OUTPUT_IMAGE_NAME}' image", icon="INFO")
         if context.scene.dream_textures_render_properties_pass_inputs != 'color':
             if not bpy.context.view_layer.use_pass_z:
                 box = layout.box()

@@ -13,7 +13,7 @@ flowchart TD
     subgraph Blender ["Blender Main Process (Frontend)"]
         UI["UI Panels & Tools\n(ui/, operators/)"]
         Engine["Custom Render Engine & Node Graph\n(engine/)"]
-        CyclesPass["Cycles Render Pass Patch\n(render_pass.py)"]
+        CyclesPass["Cycles & EEVEE Render Pass\n(render_pass.py)"]
         Props["PropertyGroups\n(DreamPrompt, ControlNet, TemporalSettings)"]
         API["Pluggable Backend API\n(api/)"]
         DiffBackend["DiffusersBackend\n(diffusers_backend.py)"]
@@ -111,14 +111,15 @@ Dream Textures registers a standalone Blender Render Engine (`DreamTexturesRende
     - **Motion Vectors (`motion.py`, `NodeAnnotationMotion`)**: Renders 3D screen-space backward motion vectors and depth-consistency visibility masks across deforming/rigid meshes using a Metal/OpenGL `GPUShaderCreateInfo` shader.
   - **Input & Utility Nodes (`input_nodes.py`, `utility_nodes.py`)**: Math, random seed, string manipulation, image cropping/resizing/joining, color correction, branching (`NodeSwitch`), and frame path output nodes.
 
-### 7. 3D Texture Projection & Cycles Render Pass
+### 7. 3D Texture Projection & Cycles / EEVEE Render Pass
 - **Texture Projection (`operators/project.py`)**:
   - Projects selected edit-mode mesh faces from the active 3D Viewport camera perspective into a `"Projected UVs"` layer.
   - Captures the viewport depth buffer (and optionally viewport color), generates a texture via `DepthToImage` or a Depth `ControlNet`, and assigns a new Principled BSDF material linked to the generated image.
   - Supports **GPU UV Baking** (`bake()`): uses a custom GLSL shader in an offscreen framebuffer to remap pixels from projected screen-space UVs onto the mesh's target UV map.
-- **Cycles Render Pass (`render_pass.py`, `ui/panels/render_properties.py`)**:
-  - Monkey-patches `cycles.CyclesRender.update_render_passes` and `cycles.CyclesRender.render` to inject a `"Dream Textures"` RGBA render pass and exposes `TemporalStabilityPanel` under Cycles Render Properties.
-  - Post-processes Cycles' `"Combined"` and `"Depth"` passes through `ImageToImage` or `DepthToImage` with automatic forward and inverse OpenColorIO scene color management transforms, optionally consuming Cycles' `"Vector"` pass when temporal stability is enabled.
+- **Cycles & EEVEE Render Pass (`render_pass.py`, `ui/panels/render_properties.py`)**:
+  - **Cycles**: Monkey-patches `cycles.CyclesRender.update_render_passes` and `cycles.CyclesRender.render` to inject a `"Dream Textures"` RGBA render pass and exposes `TemporalStabilityPanel` under Cycles Render Properties.
+  - **EEVEE (`BLENDER_EEVEE` / `BLENDER_EEVEE_NEXT`)**: Uses `bpy.app.handlers` (`render_pre`, `render_post`, `render_write`, `render_cancel`, `render_complete`) with temporary per-frame OpenEXR `CompositorNodeOutputFile` pass capture (supporting both Blender 4.x `file_slots` and Blender 5.0+ `compositing_node_group` / `file_output_items`), writing the generated output to `"Dream Textures Output"` and optionally overwriting saved still/animation frames on disk (`dream_textures_eevee_overwrite_output`).
+  - Both engines share `_run_dream_textures_generation()` to post-process `"Combined"` and `"Depth"` passes through `ImageToImage` or `DepthToImage` with automatic forward/inverse OpenColorIO scene color management transforms, optionally consuming `"Vector"` passes when temporal stability is enabled.
 
 ### 8. Image & Color Management (`image_utils.py`)
 Centralizes conversions between Blender data-blocks (`bpy.types.Image`, `bpy.types.RenderPass`), NumPy `NDArray` (`HW`, `HWC`, `NHWC`), PIL images, and disk paths:
@@ -137,7 +138,7 @@ dream-textures/
 ├── diffusers_backend.py        # Default local HuggingFace Diffusers Backend implementation
 ├── prompt_engineering.py       # Composable prompt structure templates and token definitions
 ├── image_utils.py              # NumPy <-> Blender/PIL/OIIO image conversions & OCIO color transforms
-├── render_pass.py              # Cycles render engine monkey-patch for the Dream Textures render pass
+├── render_pass.py              # Cycles render-pass monkey-patch & EEVEE compositor/handler pass pipeline
 ├── realtime_viewport.py        # Experimental real-time viewport rendering hook (in development)
 ├── tools.py                    # Workspace tool registry (InpaintAreaBrush)
 ├── api/                        # Public Backend API for built-in and third-party backends

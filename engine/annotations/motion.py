@@ -100,8 +100,9 @@ def render_motion_vectors(
     result = None
     error = None
 
-    width = width or context.scene.render.resolution_x
-    height = height or context.scene.render.resolution_y
+    scale = getattr(context.scene.render, "resolution_percentage", 100) / 100.0
+    width = width or max(1, int(context.scene.render.resolution_x * scale))
+    height = height or max(1, int(context.scene.render.resolution_y * scale))
     if matrix is None or projection_matrix is None:
         if context.scene.camera is None:
             raise RuntimeError("Scene has no active camera")

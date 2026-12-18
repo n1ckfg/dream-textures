@@ -33,41 +33,49 @@ class DreamTexturesRenderEngine(bpy.types.RenderEngine):
 
     def render(self, depsgraph):
         scene = depsgraph.scene
-        result = self.begin_result(0, 0, scene.render.resolution_x, scene.render.resolution_y)
+        scale = getattr(scene.render, "resolution_percentage", 100) / 100.0
+        size_x = max(1, int(scene.render.resolution_x * scale))
+        size_y = max(1, int(scene.render.resolution_y * scale))
+        result = self.begin_result(0, 0, size_x, size_y)
         layer = result.layers[0].passes["Combined"]
         self.update_result(result)
 
         try:
-            progress = 0
-            def node_begin(node):
-                self.update_stats("Node", node.label or node.name)
-            def node_update(response):
-                if isinstance(response, np.ndarray):
-                    try:
-                        image_utils.np_to_render_pass(response, layer, top_to_bottom=False)
-                        self.update_result(result)
-                    except:
-                        pass
-            def node_end(_):
-                nonlocal progress
-                progress += 1
-                self.update_progress(progress / len(scene.dream_textures_render_engine.node_tree.nodes))
-            group_outputs = node_executor.execute(scene.dream_textures_render_engine.node_tree, depsgraph, node_begin=node_begin, node_update=node_update, node_end=node_end, test_break=self.test_break)
-            node_result = group_outputs[0][1]
-            for k, v in group_outputs:
-                if type(v) == int or type(v) == str or type(v) == float:
-                    self.get_result().stamp_data_add_field(k, str(v))
-        except Exception as error:
-            self.report({'ERROR'}, str(error))
-            raise error
+            try:
+                progress = 0
+                def node_begin(node):
+                    self.update_stats("Node", node.label or node.name)
+                def node_update(response):
+                    if isinstance(response, np.ndarray):
+                        try:
+                            if image_utils.size(response) != (size_x, size_y):
+                                response = image_utils.resize(response, (size_x, size_y))
+                            image_utils.np_to_render_pass(response, layer, top_to_bottom=False)
+                            self.update_result(result)
+                        except:
+                            pass
+                def node_end(_):
+                    nonlocal progress
+                    progress += 1
+                    self.update_progress(progress / len(scene.dream_textures_render_engine.node_tree.nodes))
+                group_outputs = node_executor.execute(scene.dream_textures_render_engine.node_tree, depsgraph, node_begin=node_begin, node_update=node_update, node_end=node_end, test_break=self.test_break)
+                node_result = group_outputs[0][1]
+                for k, v in group_outputs:
+                    if type(v) == int or type(v) == str or type(v) == float:
+                        self.get_result().stamp_data_add_field(k, str(v))
+            except Exception as error:
+                self.report({'ERROR'}, str(error))
+                raise error
 
-        image_utils.np_to_render_pass(node_result, layer, top_to_bottom=False)
+            if image_utils.size(node_result) != (size_x, size_y):
+                node_result = image_utils.resize(node_result, (size_x, size_y))
+            image_utils.np_to_render_pass(node_result, layer, top_to_bottom=False)
 
-        if "Depth" in result.layers[0].passes:
-            z = depth.render_depth_map(depsgraph, invert=True)
-            image_utils.np_to_render_pass(z, result.layers[0].passes["Depth"], top_to_bottom=False)
-        
-        self.end_result(result)
+            if "Depth" in result.layers[0].passes:
+                z = depth.render_depth_map(depsgraph, invert=True, width=size_x, height=size_y)
+                image_utils.np_to_render_pass(z, result.layers[0].passes["Depth"], top_to_bottom=False)
+        finally:
+            self.end_result(result)
     
     def update_render_passes(self, scene=None, renderlayer=None):
         self.register_pass(scene, renderlayer, "Combined", 4, "RGBA", 'COLOR')

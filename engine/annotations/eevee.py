@@ -54,8 +54,9 @@ def render_eevee_color(
     result = None
     error = None
 
-    width = width or context.scene.render.resolution_x
-    height = height or context.scene.render.resolution_y
+    scale = getattr(context.scene.render, "resolution_percentage", 100) / 100.0
+    width = width or max(1, int(context.scene.render.resolution_x * scale))
+    height = height or max(1, int(context.scene.render.resolution_y * scale))
     if matrix is None or projection_matrix is None:
         if context.scene.camera is None:
             raise RuntimeError("Scene has no active camera")
@@ -93,31 +94,37 @@ def render_eevee_color(
                 overlay.show_overlays = False
                 space.show_gizmo = False
 
+                draw_background = not bool(getattr(context.scene.render, "film_transparent", False))
                 offscreen = gpu.types.GPUOffScreen(width, height)
                 try:
+                    try:
+                        offscreen.draw_view3d(
+                            context.scene,
+                            context.view_layer,
+                            space,
+                            region,
+                            matrix,
+                            projection_matrix,
+                            draw_background=draw_background,
+                            do_color_management=bool(use_color_management),
+                        )
+                    except TypeError:
+                        offscreen.draw_view3d(
+                            context.scene,
+                            context.view_layer,
+                            space,
+                            region,
+                            matrix,
+                            projection_matrix,
+                            do_color_management=bool(use_color_management),
+                        )
                     with offscreen.bind():
                         fb = gpu.state.active_framebuffer_get()
-                        fb.clear(color=(0.0, 0.0, 0.0, 0.0), depth=1.0)
-                        gpu.state.depth_test_set('LESS_EQUAL')
-                        gpu.state.depth_mask_set(True)
-                        with gpu.matrix.push_pop():
-                            gpu.matrix.load_matrix(matrix)
-                            gpu.matrix.load_projection_matrix(projection_matrix)
-                            offscreen.draw_view3d(
-                                context.scene,
-                                context.view_layer,
-                                space,
-                                region,
-                                matrix,
-                                projection_matrix,
-                                do_color_management=bool(use_color_management),
-                            )
                         color = np.array(
                             fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list(),
                             dtype=np.float32,
                         )
                 finally:
-                    gpu.state.depth_test_set('NONE')
                     offscreen.free()
             finally:
                 for setter in (
@@ -159,8 +166,9 @@ def render_eevee_color(
 
 def load_prerendered_eevee_frame(context, cache_dir: str = "", width=None, height=None) -> np.ndarray:
     """Load a pre-rendered EEVEE PNG frame from cache in bottom-to-top Linear RGBA float32 format."""
-    width = width or context.scene.render.resolution_x
-    height = height or context.scene.render.resolution_y
+    scale = getattr(context.scene.render, "resolution_percentage", 100) / 100.0
+    width = width or max(1, int(context.scene.render.resolution_x * scale))
+    height = height or max(1, int(context.scene.render.resolution_y * scale))
     frame_path = eevee_cache_frame_path(cache_dir, context.scene.frame_current)
     if not os.path.isfile(frame_path):
         raise FileNotFoundError(
@@ -195,6 +203,8 @@ def prerender_eevee(scene, cache_dir: str = "", animation: bool = False) -> str:
     prev_color_mode = image_settings.color_mode
     prev_color_depth = image_settings.color_depth
 
+    from ... import render_pass
+
     try:
         render.engine = eevee_engine
         render.use_file_extension = True
@@ -204,13 +214,14 @@ def prerender_eevee(scene, cache_dir: str = "", animation: bool = False) -> str:
         image_settings.color_mode = 'RGBA'
         image_settings.color_depth = '8'
 
-        if animation:
-            render.filepath = os.path.join(resolved_dir, "frame_####")
-            bpy.ops.render.render(animation=True)
-        else:
-            frame_path = eevee_cache_frame_path(resolved_dir, scene.frame_current)
-            render.filepath = os.path.splitext(frame_path)[0]
-            bpy.ops.render.render(write_still=True)
+        with render_pass.suspend_eevee_render_pass():
+            if animation:
+                render.filepath = os.path.join(resolved_dir, "frame_####")
+                bpy.ops.render.render(animation=True)
+            else:
+                frame_path = eevee_cache_frame_path(resolved_dir, scene.frame_current)
+                render.filepath = os.path.splitext(frame_path)[0]
+                bpy.ops.render.render(write_still=True)
     finally:
         for setter in (
             lambda: setattr(render, "engine", prev_engine),

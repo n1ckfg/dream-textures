@@ -112,9 +112,11 @@ class NodeRenderProperties(DreamTexturesNode):
         pass
 
     def execute(self, context):
+        scene = context.depsgraph.scene
+        scale = getattr(scene.render, "resolution_percentage", 100) / 100.0
         return {
-            'Resolution X': context.depsgraph.scene.render.resolution_x,
-            'Resolution Y': context.depsgraph.scene.render.resolution_y,
-            'Output Filepath': context.depsgraph.scene.render.filepath,
-            'Frame': context.depsgraph.scene.frame_current
+            'Resolution X': max(1, int(scene.render.resolution_x * scale)),
+            'Resolution Y': max(1, int(scene.render.resolution_y * scale)),
+            'Output Filepath': scene.render.filepath,
+            'Frame': scene.frame_current
         }

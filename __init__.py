@@ -98,6 +98,11 @@ if current_process().name != "__actor__":
         bpy.types.Scene.dream_textures_render_properties_enabled = BoolProperty(default=False)
         bpy.types.Scene.dream_textures_render_properties_prompt = PointerProperty(type=DreamPrompt)
         bpy.types.Scene.dream_textures_render_properties_pass_inputs = EnumProperty(name="Pass Inputs", items=pass_inputs)
+        bpy.types.Scene.dream_textures_eevee_overwrite_output = BoolProperty(
+            name="Overwrite Render Output",
+            default=True,
+            description="Overwrite saved render output files on disk with the Dream Textures result in addition to updating the 'Dream Textures Output' image",
+        )
         
         bpy.types.Scene.dream_textures_upscale_prompt = PointerProperty(type=DreamPrompt)
         bpy.types.Scene.dream_textures_upscale_tile_size = IntProperty(name="Tile Size", default=128, step=64, min=64, max=512)
@@ -155,5 +160,7 @@ if current_process().name != "__actor__":
 
         if hasattr(bpy.types.Scene, "dream_textures_temporal"):
             del bpy.types.Scene.dream_textures_temporal
+        if hasattr(bpy.types.Scene, "dream_textures_eevee_overwrite_output"):
+            del bpy.types.Scene.dream_textures_eevee_overwrite_output
 
         kill_generator()

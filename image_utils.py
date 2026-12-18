@@ -524,7 +524,7 @@ def resize(array: NDArray, size: Tuple[int, int], clamp=True):
         resized = []
         for unbatched in array:
             # OpenImageIO can have batched images, but doesn't support resizing them
-            image_in = oiio.ImageBuf(unbatched)
+            image_in = oiio.ImageBuf(np.ascontiguousarray(unbatched))
             image_out = oiio.ImageBufAlgo.resize(image_in, roi=oiio.ROI(0, int(size[0]), 0, int(size[1])))
             if image_out.has_error:
                 raise Exception(image_out.geterror())
@@ -542,7 +542,7 @@ def resize(array: NDArray, size: Tuple[int, int], clamp=True):
             array = to_dtype(array, np.float64 if bits >= 32 else np.float32)
 
         import torch
-        array = torch.from_numpy(np.transpose(array, (0, 3, 1, 2)))
+        array = torch.from_numpy(np.ascontiguousarray(np.transpose(array, (0, 3, 1, 2))))
         array = torch.nn.functional.interpolate(array, size=(size[1], size[0]), mode="bilinear")
         array = np.transpose(array, (0, 2, 3, 1)).numpy()
         array = to_dtype(array, original_dtype)
