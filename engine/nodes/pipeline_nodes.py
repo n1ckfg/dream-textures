@@ -122,6 +122,9 @@ class NodeStableDiffusion(DreamTexturesNode):
         else:
             source_image = image_utils.color_transform(np.flipud(source_image), "Linear", "sRGB")
 
+        if depth_map is None or np.array(depth_map).shape == (4,):
+            depth_map = None
+
         def get_task():
             match self.task:
                 case 'prompt_to_image':
@@ -129,7 +132,7 @@ class NodeStableDiffusion(DreamTexturesNode):
                 case 'image_to_image':
                     return api.ImageToImage(source_image, noise_strength, fit=False)
                 case 'depth_to_image':
-                    return api.DepthToImage(image_utils.grayscale(depth_map), source_image, noise_strength)
+                    return api.DepthToImage(None if depth_map is None else image_utils.grayscale(depth_map), source_image, noise_strength)
                 case 'inpaint':
                     return api.Inpaint(source_image, noise_strength, fit=False, mask_source=api.Inpaint.MaskSource.ALPHA, mask_prompt="", confidence=0)
         
@@ -158,12 +161,10 @@ class NodeStableDiffusion(DreamTexturesNode):
         result = None
         exception = None
         def step_callback(progress: List[api.GenerationResult]) -> bool:
+            if context.test_break():
+                return False
             context.update(image_utils.image_to_np(progress[-1].image, default_color_space="sRGB", to_color_space="Linear", top_to_bottom=False))
             return True
-            # if context.test_break():
-            #     nonlocal result
-            #     result = [response]
-            #     event.set()
 
         def callback(results: List[api.GenerationResult] | Exception):
             if isinstance(results, Exception):
@@ -176,11 +177,23 @@ class NodeStableDiffusion(DreamTexturesNode):
                 event.set()
         
         backend = self.prompt.get_backend()
-        backend.generate(args, step_callback=step_callback, callback=callback)
+        future = backend.generate(args, step_callback=step_callback, callback=callback)
 
-        event.wait()
-        if exception is not None:
-            raise exception
+        if threading.current_thread() == threading.main_thread() and future is not None:
+            while not future._done_event.wait(timeout=0.2):
+                if context.test_break():
+                    future.cancel()
+                    raise InterruptedError("Render cancelled")
+            results = future.result(last_only=True)
+            result = image_utils.image_to_np(results[-1].image, default_color_space="sRGB", to_color_space="Linear", top_to_bottom=False)
+        else:
+            while not event.wait(timeout=0.2):
+                if context.test_break():
+                    if future is not None:
+                        future.cancel()
+                    raise InterruptedError("Render cancelled")
+            if exception is not None:
+                raise exception
         return {
             'Image': result
         }

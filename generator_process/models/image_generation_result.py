@@ -90,5 +90,5 @@ def approximate_decoded_latents(latents, scale=None):
         latent_image = torch.nn.functional.interpolate(
             latent_image.permute(2, 0, 1).unsqueeze(0), scale_factor=scale, mode="nearest"
         ).squeeze(0).permute(1, 2, 0)
-    latent_image = ((latent_image + 1) / 2).clamp(0, 1).cpu()
+    latent_image = ((latent_image + 1) / 2).clamp(0, 1).float().cpu()
     return latent_image.numpy()

@@ -6,7 +6,7 @@ accelerate==1.16.0
 huggingface_hub==2.7.0
 controlnet-aux==0.0.10
 
-torch==2.6.0
+torch>=2.6.0
 
 # Original SD checkpoint conversion
 pytorch-lightning

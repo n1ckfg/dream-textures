@@ -8,8 +8,12 @@ import threading
 def render_normal_map(context, collection=None, width=None, height=None, matrix=None, projection_matrix=None, main_thread=False):
     e = threading.Event()
     result = None
+    error = None
 
     width, height = width or context.scene.render.resolution_x, height or context.scene.render.resolution_y
+    if matrix is None or projection_matrix is None:
+        if context.scene.camera is None:
+            raise RuntimeError("Scene has no active camera")
     matrix = matrix or context.scene.camera.matrix_world.inverted()
     projection_matrix = projection_matrix or context.scene.camera.calc_matrix_camera(
         context,
@@ -51,80 +55,88 @@ void main()
         return gpu.shader.create_from_info(shader_info)
 
     def _execute():
-        nonlocal result
-        offscreen = gpu.types.GPUOffScreen(width, height)
+        nonlocal result, error
+        try:
+            offscreen = gpu.types.GPUOffScreen(width, height)
 
-        with offscreen.bind():
-            fb = gpu.state.active_framebuffer_get()
-            fb.clear(color=(0.5, 0.5, 1.0, 1.0), depth=1)
-            gpu.state.depth_test_set('LESS_EQUAL')
-            gpu.state.depth_mask_set(True)
-            with gpu.matrix.push_pop():
-                gpu.matrix.load_matrix(matrix)
-                gpu.matrix.load_projection_matrix(projection_matrix)
+            with offscreen.bind():
+                fb = gpu.state.active_framebuffer_get()
+                fb.clear(color=(0.5, 0.5, 1.0, 1.0), depth=1)
+                gpu.state.depth_test_set('LESS_EQUAL')
+                gpu.state.depth_mask_set(True)
+                with gpu.matrix.push_pop():
+                    gpu.matrix.load_matrix(matrix)
+                    gpu.matrix.load_projection_matrix(projection_matrix)
 
-                def render_mesh(mesh, transform):
-                    smooth_shader = normals_shader(smooth=True)
-                    flat_shader = normals_shader(smooth=False)
-                    mv_matrix = gpu.matrix.get_model_view_matrix()
-                    mvp_matrix = gpu.matrix.get_projection_matrix() @ mv_matrix
-                    mesh.transform(transform)
-                    
-                    bm = bmesh.new()
-                    bm.from_mesh(mesh)
-                    
-                    smooth_mesh = bm.copy()
-                    flat_mesh = bm.copy()
-                    bmesh.ops.delete(smooth_mesh, geom=[f for f in smooth_mesh.faces if not f.smooth], context='FACES')
-                    bmesh.ops.delete(flat_mesh, geom=[f for f in flat_mesh.faces if f.smooth], context='FACES')
-
-                    def draw(mesh, smooth):
-                        vertices = [v.co for v in mesh.verts]
-                        normals = [v.normal for v in mesh.verts]
-                        indices = [[loop.vert.index for loop in looptris] for looptris in mesh.calc_loop_triangles()]
+                    def render_mesh(mesh, transform):
+                        smooth_shader = normals_shader(smooth=True)
+                        flat_shader = normals_shader(smooth=False)
+                        mv_matrix = gpu.matrix.get_model_view_matrix()
+                        mvp_matrix = gpu.matrix.get_projection_matrix() @ mv_matrix
+                        mesh.transform(transform)
                         
-                        shader = smooth_shader if smooth else flat_shader
-                        shader.bind()
-                        shader.uniform_float("ModelViewMatrix", mv_matrix)
-                        shader.uniform_float("ModelViewProjectionMatrix", mvp_matrix)
-                        batch = batch_for_shader(
-                            shader, 'TRIS',
-                            {"position": vertices, "normal": normals},
-                            indices=indices,
-                        )
-                        batch.draw(shader)
-                    
-                    if len(smooth_mesh.verts) > 0:
-                        draw(smooth_mesh, smooth=True)
-                    if len(flat_mesh.verts) > 0:
-                        draw(flat_mesh, smooth=False)
-                if collection is None:
-                    for object in context.object_instances:
-                        try:
-                            mesh = object.object.to_mesh()
-                            if mesh is not None:
-                                render_mesh(mesh, object.matrix_world)
-                                object.object.to_mesh_clear()
-                        except:
-                            continue
-                else:
-                    for object in collection.objects:
-                        try:
-                            mesh = object.to_mesh(depsgraph=context)
-                            if mesh is not None:
-                                render_mesh(mesh, object.matrix_world)
-                                object.to_mesh_clear()
-                        except:
-                            continue
-            normal_map = np.array(fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list())
-        gpu.state.depth_test_set('NONE')
-        offscreen.free()
-        result = normal_map
-        e.set()
+                        bm = bmesh.new()
+                        bm.from_mesh(mesh)
+                        
+                        smooth_mesh = bm.copy()
+                        flat_mesh = bm.copy()
+                        bmesh.ops.delete(smooth_mesh, geom=[f for f in smooth_mesh.faces if not f.smooth], context='FACES')
+                        bmesh.ops.delete(flat_mesh, geom=[f for f in flat_mesh.faces if f.smooth], context='FACES')
+
+                        def draw(mesh, smooth):
+                            vertices = [v.co for v in mesh.verts]
+                            normals = [v.normal for v in mesh.verts]
+                            indices = [[loop.vert.index for loop in looptris] for looptris in mesh.calc_loop_triangles()]
+                            
+                            shader = smooth_shader if smooth else flat_shader
+                            shader.bind()
+                            shader.uniform_float("ModelViewMatrix", mv_matrix)
+                            shader.uniform_float("ModelViewProjectionMatrix", mvp_matrix)
+                            batch = batch_for_shader(
+                                shader, 'TRIS',
+                                {"position": vertices, "normal": normals},
+                                indices=indices,
+                            )
+                            batch.draw(shader)
+                        
+                        if len(smooth_mesh.verts) > 0:
+                            draw(smooth_mesh, smooth=True)
+                        if len(flat_mesh.verts) > 0:
+                            draw(flat_mesh, smooth=False)
+                    if collection is None:
+                        for object in context.object_instances:
+                            try:
+                                mesh = object.object.to_mesh()
+                                if mesh is not None:
+                                    render_mesh(mesh, object.matrix_world)
+                                    object.object.to_mesh_clear()
+                            except:
+                                continue
+                    else:
+                        for object in collection.objects:
+                            try:
+                                mesh = object.to_mesh(depsgraph=context)
+                                if mesh is not None:
+                                    render_mesh(mesh, object.matrix_world)
+                                    object.to_mesh_clear()
+                            except:
+                                continue
+                normal_map = np.array(fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list())
+            gpu.state.depth_test_set('NONE')
+            offscreen.free()
+            result = normal_map
+        except Exception as ex:
+            error = ex
+        finally:
+            e.set()
     if main_thread or threading.current_thread() == threading.main_thread():
         _execute()
+        if error is not None:
+            raise error
         return result
     else:
         bpy.app.timers.register(_execute, first_interval=0)
         e.wait()
+        if error is not None:
+            raise error
         return result

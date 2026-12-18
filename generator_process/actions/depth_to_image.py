@@ -332,10 +332,57 @@ def depth_to_image(
     # StableDiffusionPipeline w/ caching
     loaded = self.load_model(DreamTexturesDepth2ImgPipeline, model, optimizations, scheduler)
 
+    class _Depth2ImgPipeline(diffusers.StableDiffusionDepth2ImgPipeline):
+        def prepare_depth_map(self, image, depth_map, batch_size, do_classifier_free_guidance, dtype, device):
+            if depth_map is None:
+                return super().prepare_depth_map(image, depth_map, batch_size, do_classifier_free_guidance, dtype, device)
+
+            first_image = image[0] if isinstance(image, list) else image
+            if isinstance(first_image, PIL.Image.Image):
+                width, height = first_image.size
+            elif isinstance(first_image, np.ndarray):
+                height, width = first_image.shape[-3], first_image.shape[-2]
+            else:
+                height, width = first_image.shape[-2:]
+
+            depth_map = depth_map.to(device=device, dtype=torch.float32)
+            depth_map = torch.nn.functional.interpolate(
+                depth_map.unsqueeze(1),
+                size=(height // self.vae_scale_factor, width // self.vae_scale_factor),
+                mode="bicubic",
+                align_corners=False,
+            )
+            depth_min = torch.amin(depth_map, dim=[1, 2, 3], keepdim=True)
+            depth_max = torch.amax(depth_map, dim=[1, 2, 3], keepdim=True)
+            denom = (depth_max - depth_min).clamp(min=1e-6)
+            depth_map = 2.0 * (depth_map - depth_min) / denom - 1.0
+            depth_map = depth_map.to(dtype=dtype)
+
+            if depth_map.shape[0] < batch_size:
+                repeat_by = batch_size // depth_map.shape[0]
+                depth_map = depth_map.repeat(repeat_by, 1, 1, 1)
+
+            if do_classifier_free_guidance:
+                depth_map = torch.cat([depth_map] * 2)
+            return depth_map
+
+        def prepare_latents(self, image, timestep, batch_size, num_images_per_prompt, dtype, device, generator=None):
+            if getattr(self, "_pure_noise_init", False):
+                from diffusers.utils.torch_utils import randn_tensor
+                height, width = image.shape[-2:]
+                shape = (
+                    batch_size * num_images_per_prompt,
+                    self.vae.config.latent_channels,
+                    height // self.vae_scale_factor,
+                    width // self.vae_scale_factor,
+                )
+                return randn_tensor(shape, generator=generator, device=device, dtype=dtype) * self.scheduler.init_noise_sigma
+            return super().prepare_latents(image, timestep, batch_size, num_images_per_prompt, dtype, device, generator=generator)
+
     # Use diffusers' own depth pipeline for the denoising loop (current diffusers API).
     # DreamTexturesDepth2ImgPipeline is only kept as the loader because it carries
-    # from_single_file(); we always pass depth_map explicitly so depth_estimator is unused.
-    pipe = diffusers.StableDiffusionDepth2ImgPipeline(
+    # from_single_file(); we pass depth_map explicitly so depth_estimator is unused.
+    pipe = _Depth2ImgPipeline(
         vae=loaded.vae,
         text_encoder=loaded.text_encoder,
         tokenizer=loaded.tokenizer,
@@ -390,16 +437,29 @@ def depth_to_image(
             future.add_response(step_latents(pipe_, step_preview_mode, callback_kwargs["latents"], generator, step, steps))
             return callback_kwargs
         try:
-            depth_map_tensor = None if depth is None else torch.from_numpy(depth).unsqueeze(0)
-            init_image = None if image is None else PIL.Image.fromarray(np.clip(image * 255.0, 0, 255).astype(np.uint8))
+            if image is None:
+                pipe._pure_noise_init = True
+                init_image = PIL.Image.new("RGB", rounded_size)
+                effective_strength = 1.0
+            else:
+                pipe._pure_noise_init = False
+                init_image = PIL.Image.fromarray(np.clip(image * 255.0, 0, 255).astype(np.uint8))
+                effective_strength = strength
+
+            if depth is None:
+                if image is None:
+                    depth_map_tensor = torch.zeros((1, rounded_size[1], rounded_size[0]), dtype=torch.float32)
+                else:
+                    depth_map_tensor = None
+            else:
+                depth_map_tensor = torch.from_numpy(depth).unsqueeze(0)
+
             result = pipe(
                 prompt=prompt,
                 negative_prompt=negative_prompt if use_negative_prompt else None,
                 image=init_image,
                 depth_map=depth_map_tensor,
-                strength=strength,
-                width=rounded_size[0],
-                height=rounded_size[1],
+                strength=effective_strength,
                 num_inference_steps=steps,
                 guidance_scale=cfg_scale,
                 generator=generator,

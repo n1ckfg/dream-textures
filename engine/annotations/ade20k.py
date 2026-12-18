@@ -27,70 +27,81 @@ class ObjectADE20KData(bpy.types.PropertyGroup):
 def render_ade20k_map(context, collection=None, invert=True):
     e = threading.Event()
     result = None
+    error = None
+    if context.scene.camera is None:
+        raise RuntimeError("Scene has no active camera")
     def _execute():
-        nonlocal result
-        width, height = context.scene.render.resolution_x, context.scene.render.resolution_y
-        matrix = context.scene.camera.matrix_world.inverted()
-        projection_matrix = context.scene.camera.calc_matrix_camera(
-            context,
-            x=width,
-            y=height
-        )
-        offscreen = gpu.types.GPUOffScreen(width, height)
+        nonlocal result, error
+        try:
+            width, height = context.scene.render.resolution_x, context.scene.render.resolution_y
+            matrix = context.scene.camera.matrix_world.inverted()
+            projection_matrix = context.scene.camera.calc_matrix_camera(
+                context,
+                x=width,
+                y=height
+            )
+            offscreen = gpu.types.GPUOffScreen(width, height)
 
-        with offscreen.bind():
-            fb = gpu.state.active_framebuffer_get()
-            fb.clear(color=(0.0, 0.0, 0.0, 0.0), depth=1)
+            with offscreen.bind():
+                fb = gpu.state.active_framebuffer_get()
+                fb.clear(color=(0.0, 0.0, 0.0, 0.0), depth=1)
             
-            gpu.state.depth_test_set('LESS_EQUAL')
-            gpu.state.depth_mask_set(True)
-            with gpu.matrix.push_pop():
-                gpu.matrix.load_matrix(matrix)
-                gpu.matrix.load_projection_matrix(projection_matrix)
+                gpu.state.depth_test_set('LESS_EQUAL')
+                gpu.state.depth_mask_set(True)
+                with gpu.matrix.push_pop():
+                    gpu.matrix.load_matrix(matrix)
+                    gpu.matrix.load_projection_matrix(projection_matrix)
 
-                def render_mesh(mesh, transform, color):
-                    mesh.transform(transform)
-                    mesh.calc_loop_triangles()
-                    vertices = np.empty((len(mesh.vertices), 3), 'f')
-                    indices = np.empty((len(mesh.loop_triangles), 3), 'i')
+                    def render_mesh(mesh, transform, color):
+                        mesh.transform(transform)
+                        mesh.calc_loop_triangles()
+                        vertices = np.empty((len(mesh.vertices), 3), 'f')
+                        indices = np.empty((len(mesh.loop_triangles), 3), 'i')
 
-                    mesh.vertices.foreach_get("co", np.reshape(vertices, len(mesh.vertices) * 3))
-                    mesh.loop_triangles.foreach_get("vertices", np.reshape(indices, len(mesh.loop_triangles) * 3))
+                        mesh.vertices.foreach_get("co", np.reshape(vertices, len(mesh.vertices) * 3))
+                        mesh.loop_triangles.foreach_get("vertices", np.reshape(indices, len(mesh.loop_triangles) * 3))
                     
-                    draw_annotation(vertices, indices, color)
-                if collection is None:
-                    for object in context.object_instances:
-                        if not hasattr(object.object, 'dream_textures_ade20k') or not object.object.dream_textures_ade20k.enabled:
-                            continue
-                        try:
-                            mesh = object.object.to_mesh()
-                            if mesh is not None:
-                                render_mesh(mesh, object.matrix_world, annotation_colors[object.object.dream_textures_ade20k.annotation])
-                                object.object.to_mesh_clear()
-                        except:
-                            continue
-                else:
-                    for object in collection.objects:
-                        if not hasattr(object, 'dream_textures_ade20k') or not object.dream_textures_ade20k.enabled:
-                            continue
-                        try:
-                            mesh = object.to_mesh(depsgraph=context)
-                            if mesh is not None:
-                                render_mesh(mesh, object.matrix_world, annotation_colors[object.dream_textures_ade20k.annotation])
-                                object.to_mesh_clear()
-                        except:
-                            continue
-            result = np.array(fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list())
-            result[:, :, 3] = 1
-        gpu.state.depth_test_set('NONE')
-        offscreen.free()
-        e.set()
+                        draw_annotation(vertices, indices, color)
+                    if collection is None:
+                        for object in context.object_instances:
+                            if not hasattr(object.object, 'dream_textures_ade20k') or not object.object.dream_textures_ade20k.enabled:
+                                continue
+                            try:
+                                mesh = object.object.to_mesh()
+                                if mesh is not None:
+                                    render_mesh(mesh, object.matrix_world, annotation_colors[object.object.dream_textures_ade20k.annotation])
+                                    object.object.to_mesh_clear()
+                            except:
+                                continue
+                    else:
+                        for object in collection.objects:
+                            if not hasattr(object, 'dream_textures_ade20k') or not object.dream_textures_ade20k.enabled:
+                                continue
+                            try:
+                                mesh = object.to_mesh(depsgraph=context)
+                                if mesh is not None:
+                                    render_mesh(mesh, object.matrix_world, annotation_colors[object.dream_textures_ade20k.annotation])
+                                    object.to_mesh_clear()
+                            except:
+                                continue
+                result = np.array(fb.read_color(0, 0, width, height, 4, 0, 'FLOAT').to_list())
+                result[:, :, 3] = 1
+            gpu.state.depth_test_set('NONE')
+            offscreen.free()
+        except Exception as ex:
+            error = ex
+        finally:
+            e.set()
     if threading.current_thread() == threading.main_thread():
         _execute()
+        if error is not None:
+            raise error
         return result
     else:
         bpy.app.timers.register(_execute, first_interval=0)
         e.wait()
+        if error is not None:
+            raise error
         return result
 
 def draw_annotation(vertices, indices, color):

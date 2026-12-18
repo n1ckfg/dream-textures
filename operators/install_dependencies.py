@@ -1,5 +1,6 @@
 import bpy
 import os
+import shutil
 import site
 import sys
 import sysconfig
@@ -128,7 +129,25 @@ def install_and_import_requirements(requirements_txt=None, pip_install=PipInstal
     else:
         print(f"skipping include files, can't write to {python_include_dir}",file=sys.stderr)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-r", absolute_path(requirements_txt), "--upgrade", "--no-cache-dir", "--target", absolute_path('.python_dependencies')], check=True, env=environ_copy, cwd=absolute_path(""))
+    deps_dir = absolute_path('.python_dependencies')
+    if os.path.isdir(deps_dir):
+        for entry in os.listdir(deps_dir):
+            if entry == '.gitignore':
+                continue
+            entry_path = os.path.join(deps_dir, entry)
+            if os.path.isdir(entry_path) and not os.path.islink(entry_path):
+                shutil.rmtree(entry_path)
+            else:
+                os.remove(entry_path)
+
+    subprocess.run([sys.executable, "-m", "pip", "install", "-r", absolute_path(requirements_txt), "--upgrade", "--no-cache-dir", "--target", deps_dir], check=True, env=environ_copy, cwd=absolute_path(""))
+
+    version_file = os.path.join(deps_dir, ".python_version")
+    with open(version_file, "w", encoding="utf-8") as f:
+        f.write(f"{sys.version_info.major}.{sys.version_info.minor}\n")
+
+    if sys.platform == "darwin" and os.path.exists("/usr/bin/xattr"):
+        subprocess.run(["/usr/bin/xattr", "-r", "-d", "com.apple.quarantine", deps_dir], check=False)
 
 class InstallDependencies(bpy.types.Operator):
     bl_idname = "stable_diffusion.install_dependencies"

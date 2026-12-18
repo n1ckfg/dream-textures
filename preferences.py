@@ -6,6 +6,7 @@ from pathlib import Path
 import webbrowser
 
 from .absolute_path import absolute_path
+from .generator_process.actor import check_dependencies_compatibility
 from .operators.install_dependencies import InstallDependencies, UninstallDependencies
 from .operators.open_latest_version import OpenLatestVersion
 from .ui.presets import RestoreDefaultPresets, default_presets_missing
@@ -278,12 +279,10 @@ class StableDiffusionPreferences(bpy.types.AddonPreferences):
         layout = self.layout
         ensure_models_loaded(context)
 
-        has_dependencies = (
-            os.path.isdir(absolute_path(".python_dependencies"))
-            and len(os.listdir(absolute_path(".python_dependencies"))) > 2
-        )
+        deps_ok, deps_error = check_dependencies_compatibility()
+        has_dependencies = deps_ok
 
-        if has_dependencies:
+        if deps_ok:
             conflicting_packages = ["wandb", "k_diffusion"]
             conflicting_package_specs = {}
             for package in conflicting_packages:
@@ -354,9 +353,13 @@ class StableDiffusionPreferences(bpy.types.AddonPreferences):
                 presets_box.operator(RestoreDefaultPresets.bl_idname, icon="RECOVER_LAST")
         else:
             missing_dependencies_box = layout.box()
-            missing_dependencies_box.label(text="Dependencies Missing", icon="ERROR")
-            missing_dependencies_box.label(text="You've likely downloaded source instead of release by accident.")
-            missing_dependencies_box.label(text="Follow the instructions to install for your platform.")
+            missing_dependencies_box.label(text="Dependencies Missing or Incompatible" if deps_error else "Dependencies Missing", icon="ERROR")
+            if deps_error:
+                missing_dependencies_box.label(text=deps_error)
+                missing_dependencies_box.label(text="Reinstall dependencies for your current Blender Python version (e.g. Development Tools > Install Dependencies).")
+            else:
+                missing_dependencies_box.label(text="You've likely downloaded source instead of release by accident.")
+                missing_dependencies_box.label(text="Follow the instructions to install for your platform.")
             missing_dependencies_box.operator(OpenLatestVersion.bl_idname, text="Download Latest Release")
 
         contributors_box = layout.box()

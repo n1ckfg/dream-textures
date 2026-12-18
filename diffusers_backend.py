@@ -246,12 +246,15 @@ class DiffusersBackend(Backend):
                 future.cancel()
                 callback(InterruptedError())
         def on_done(future: Future):
-            callback(future.result(last_only=True))
+            if future._exception is None:
+                callback(future.result(last_only=True))
         def on_exception(_, exception):
             callback(exception)
+        future.call_done_on_exception = False
         future.add_response_callback(on_step)
         future.add_exception_callback(on_exception)
         future.add_done_callback(on_done)
+        return future
 
     def validate(self, arguments: GenerationArguments):
         ensure_models_loaded()

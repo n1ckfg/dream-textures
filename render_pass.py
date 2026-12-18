@@ -126,6 +126,8 @@ def _render_dream_textures_pass(self, layer, size, scene, render_pass, render_re
     dream_pixels = None
     generation_error = None
     def step_callback(progress: List[api.GenerationResult]) -> bool:
+        if self.test_break():
+            return False
         self.update_progress(progress[-1].progress / progress[-1].total)
         image_utils.np_to_render_pass(progress[-1].image, render_pass)
         self.update_result(render_result) # This does not seem to have an effect.
@@ -143,15 +145,27 @@ def _render_dream_textures_pass(self, layer, size, scene, render_pass, render_re
     generated_args.task = task
     generated_args.size = size
     self.update_stats("Dream Textures", "Generating...")
-    backend.generate(
+    future = backend.generate(
         generated_args,
         step_callback=step_callback,
         callback=callback
     )
 
-    event.wait()
-    if generation_error is not None:
-        raise generation_error
+    if threading.current_thread() == threading.main_thread() and future is not None:
+        while not future._done_event.wait(timeout=0.2):
+            if self.test_break():
+                future.cancel()
+                raise InterruptedError("Render cancelled")
+        results = future.result(last_only=True)
+        dream_pixels = results[-1].image
+    else:
+        while not event.wait(timeout=0.2):
+            if self.test_break():
+                if future is not None:
+                    future.cancel()
+                raise InterruptedError("Render cancelled")
+        if generation_error is not None:
+            raise generation_error
 
     # Perform an inverse transform so when Blender applies its transform everything looks correct.
     self.update_stats("Dream Textures", "Applying inverse color management transforms")

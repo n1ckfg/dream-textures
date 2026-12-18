@@ -1,6 +1,8 @@
 from multiprocessing import Queue, Lock, current_process, get_context
 import multiprocessing.synchronize
 import enum
+import queue
+import re
 import traceback
 import threading
 from typing import Type, TypeVar, Generator
@@ -44,6 +46,43 @@ def _load_dependencies():
     if os.path.exists(absolute_path(".python_dependencies.zip")):
         sys.path.insert(1, absolute_path(".python_dependencies.zip"))
         _patch_zip_direct_transformers_import()
+
+def check_dependencies_compatibility() -> tuple[bool, str | None]:
+    """Check whether `.python_dependencies` exists and matches the running Python ABI."""
+    deps_dir = absolute_path(".python_dependencies")
+    deps_zip = absolute_path(".python_dependencies.zip")
+    has_dir = os.path.isdir(deps_dir) and len(os.listdir(deps_dir)) > 2
+    has_zip = os.path.exists(deps_zip)
+    if not has_dir and not has_zip:
+        return False, "Dependencies are not installed."
+
+    cur_version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    cur_tag = f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+    if has_dir:
+        version_file = os.path.join(deps_dir, ".python_version")
+        if os.path.isfile(version_file):
+            try:
+                with open(version_file, "r", encoding="utf-8") as f:
+                    found_version = f.read().strip()
+                if found_version and found_version != cur_version:
+                    return False, f"Dependencies were built for Python {found_version}, but Blender is running Python {cur_version}."
+            except OSError:
+                pass
+
+        tag_pattern = re.compile(r"\.(cpython-(\d)(\d+))[^.]*\.so$")
+        base_depth = deps_dir.rstrip(os.sep).count(os.sep)
+        for root, dirs, files in os.walk(deps_dir):
+            if root.rstrip(os.sep).count(os.sep) - base_depth >= 3:
+                dirs[:] = []
+            for filename in files:
+                match = tag_pattern.search(filename)
+                if match:
+                    tag, major, minor = match.groups()
+                    if tag != cur_tag:
+                        return False, f"Dependencies were built for Python {major}.{minor}, but Blender is running Python {cur_version}."
+
+    return True, None
+
 
 main_thread_rendering = False
 is_actor_process = current_process().name == "__actor__"
@@ -143,6 +182,8 @@ class Actor:
 
     @classmethod
     def shared(cls: Type[T]) -> T:
+        if cls._shared_instance is not None and not cls._shared_instance.is_alive():
+            cls.shared_close()
         return cls._shared_instance or cls(ActorContext.FRONTEND).start()
 
     def start(self: T) -> T:
@@ -175,9 +216,18 @@ class Actor:
         """
         match self.context:
             case ActorContext.FRONTEND:
-                self.process.terminate()
-                self._message_queue.close()
-                self._response_queue.close()
+                process = getattr(self, "process", None)
+                if process is not None:
+                    try:
+                        process.terminate()
+                    except Exception:
+                        pass
+                for q in (getattr(self, "_message_queue", None), getattr(self, "_response_queue", None)):
+                    if q is not None:
+                        try:
+                            q.close()
+                        except Exception:
+                            pass
             case ActorContext.BACKEND:
                 pass
     
@@ -191,7 +241,8 @@ class Actor:
     def is_alive(self):
         match self.context:
             case ActorContext.FRONTEND:
-                return self.process.is_alive()
+                process = getattr(self, "process", None)
+                return process is not None and process.is_alive()
             case ActorContext.BACKEND:
                 return True
 
@@ -249,24 +300,49 @@ class Actor:
             future = Future()
             def _send_thread(future: Future):
                 self._lock.acquire()
-                self._message_queue.put(Message(name, args, kwargs))
+                try:
+                    if not self.is_alive():
+                        process = getattr(self, "process", None)
+                        exitcode = process.exitcode if process is not None else None
+                        raise RuntimeError(
+                            f"Generator subprocess is not running (exit code: {exitcode}). Check the console for startup errors."
+                        )
+                    self._message_queue.put(Message(name, args, kwargs), timeout=5.0)
+                    cancel_sent = False
 
-                while not future.done:
-                    if future.cancelled:
-                        self._message_queue.put(Message.CANCEL)
-                    response = self._response_queue.get()
-                    # NumPy 2 raises on `array == str`; guard the sentinel check.
-                    if isinstance(response, str) and response == Message.END:
+                    while not future.done:
+                        if future.cancelled and not cancel_sent:
+                            try:
+                                self._message_queue.put_nowait(Message.CANCEL)
+                            except queue.Full:
+                                pass
+                            cancel_sent = True
+                        try:
+                            response = self._response_queue.get(timeout=0.5)
+                        except queue.Empty:
+                            if not self.is_alive():
+                                process = getattr(self, "process", None)
+                                exitcode = process.exitcode if process is not None else None
+                                raise RuntimeError(
+                                    f"Generator subprocess terminated unexpectedly (exit code: {exitcode}). Check the console for details."
+                                )
+                            continue
+                        # NumPy 2 raises on `array == str`; guard the sentinel check.
+                        if isinstance(response, str) and response == Message.END:
+                            future.set_done()
+                        elif isinstance(response, TracedError):
+                            response.base.__cause__ = Exception(response.trace)
+                            future.set_exception(response.base)
+                        elif isinstance(response, Exception):
+                            future.set_exception(response)
+                        else:
+                            future.add_response(response)
+                except Exception as e:
+                    if not future.done:
+                        future.set_exception(e)
                         future.set_done()
-                    elif isinstance(response, TracedError):
-                        response.base.__cause__ = Exception(response.trace)
-                        future.set_exception(response.base)
-                    elif isinstance(response, Exception):
-                        future.set_exception(response)
-                    else:
-                        future.add_response(response)
-                
-                self._lock.release()
+                finally:
+                    self._lock.release()
             if _block:
                 _send_thread(future)
             else:

@@ -24,7 +24,7 @@ class Optimizations:
     cudnn_benchmark: Annotated[bool, "cuda"] = False
     tf32: Annotated[bool, "cuda"] = False
     amp: Annotated[bool, "cuda"] = False
-    half_precision: Annotated[bool, {"cuda", "dml"}] = True
+    half_precision: Annotated[bool, {"cuda", "dml", "mps"}] = True
     cpu_offload: Annotated[str, {"cuda", "dml"}] = CPUOffload.OFF
     channels_last_memory_format: bool = False
     sdp_attention: bool = True
