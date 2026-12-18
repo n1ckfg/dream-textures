@@ -154,6 +154,34 @@ def _load_controlnet_model(cache, model, half_precision):
     return control_net_model
 
 
+
+def _public_diffusers_config_repo(config):
+    """Map a ModelConfig to a publicly reachable diffusers config repo.
+
+    diffusers>=0.40 resolves the default config repo from the checkpoint
+    (e.g. stabilityai/stable-diffusion-2-1) and fetches JSON configs from the
+    Hub. Those stabilityai SD2 repos now return 401, so pass an explicit
+    public config repo instead.
+    """
+    if not isinstance(config, ModelConfig):
+        return None
+    match config:
+        case ModelConfig.STABLE_DIFFUSION_1 | ModelConfig.STABLE_DIFFUSION_1_INPAINTING:
+            return "stable-diffusion-v1-5/stable-diffusion-v1-5"
+        case ModelConfig.STABLE_DIFFUSION_2_DEPTH:
+            # The depth model's original config is epsilon-prediction, not v-prediction.
+            return "sd2-community/stable-diffusion-2-depth"
+        case (ModelConfig.STABLE_DIFFUSION_2_BASE | ModelConfig.STABLE_DIFFUSION_2 |
+              ModelConfig.STABLE_DIFFUSION_2_INPAINTING):
+            return "sd2-community/stable-diffusion-2-1"
+        case ModelConfig.STABLE_DIFFUSION_XL_BASE | ModelConfig.STABLE_DIFFUSION_XL_INPAINTING:
+            return "stabilityai/stable-diffusion-xl-base-1.0"
+        case ModelConfig.STABLE_DIFFUSION_XL_REFINER:
+            return "stabilityai/stable-diffusion-xl-refiner-1.0"
+        case _:
+            return None
+
+
 def _load_checkpoint(model_class, checkpoint, dtype, **kwargs):
     import diffusers
 
@@ -207,6 +235,10 @@ def _load_checkpoint(model_class, checkpoint, dtype, **kwargs):
             single_file_kwargs["original_config_file"] = config_file
     if in_channels is not None and in_channels != 4:
         single_file_kwargs["num_in_channels"] = in_channels
+    if "config" not in kwargs and "config" not in single_file_kwargs:
+        config_repo = _public_diffusers_config_repo(config)
+        if config_repo is not None:
+            single_file_kwargs["config"] = config_repo
 
     if not use_from_pipe:
         return target_cls.from_single_file(

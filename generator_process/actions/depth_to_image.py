@@ -91,6 +91,11 @@ def depth_to_image(
             depth = torch.nn.functional.interpolate(
                 depth, size=(height // self.vae_scale_factor, width // self.vae_scale_factor)
             )
+            # SD 2 depth expects depth maps min-max normalised to [-1, 1] (per image).
+            depth = depth.to(dtype=torch.float32)
+            d_min = depth.amin(dim=(2, 3), keepdim=True)
+            d_max = depth.amax(dim=(2, 3), keepdim=True)
+            depth = 2.0 * (depth - d_min) / (d_max - d_min).clamp(min=1e-6) - 1.0
             depth = depth.to(device=device, dtype=dtype)
 
             # duplicate mask and masked_image_latents for each generation per prompt, using mps friendly method
@@ -325,7 +330,20 @@ def depth_to_image(
     device = self.choose_device(optimizations)
 
     # StableDiffusionPipeline w/ caching
-    pipe = self.load_model(DreamTexturesDepth2ImgPipeline, model, optimizations, scheduler)
+    loaded = self.load_model(DreamTexturesDepth2ImgPipeline, model, optimizations, scheduler)
+
+    # Use diffusers' own depth pipeline for the denoising loop (current diffusers API).
+    # DreamTexturesDepth2ImgPipeline is only kept as the loader because it carries
+    # from_single_file(); we always pass depth_map explicitly so depth_estimator is unused.
+    pipe = diffusers.StableDiffusionDepth2ImgPipeline(
+        vae=loaded.vae,
+        text_encoder=loaded.text_encoder,
+        tokenizer=loaded.tokenizer,
+        unet=loaded.unet,
+        scheduler=loaded.scheduler,
+        depth_estimator=None,
+        feature_extractor=getattr(loaded, "feature_extractor", None),
+    )
 
     # Optimizations
     pipe = optimizations.apply(pipe, device)
@@ -366,24 +384,26 @@ def depth_to_image(
 
     # Inference
     with torch.inference_mode() if device not in ('mps', "dml") else nullcontext():
-        def callback(step, _, latents):
+        def callback(pipe_, step, timestep, callback_kwargs):
             if future.check_cancelled():
                 raise InterruptedError()
-            future.add_response(step_latents(pipe, step_preview_mode, latents, generator, step, steps))
+            future.add_response(step_latents(pipe_, step_preview_mode, callback_kwargs["latents"], generator, step, steps))
+            return callback_kwargs
         try:
+            depth_map_tensor = None if depth is None else torch.from_numpy(depth).unsqueeze(0)
+            init_image = None if image is None else PIL.Image.fromarray(np.clip(image * 255.0, 0, 255).astype(np.uint8))
             result = pipe(
                 prompt=prompt,
                 negative_prompt=negative_prompt if use_negative_prompt else None,
-                depth_image=depth,
-                image=image,
+                image=init_image,
+                depth_map=depth_map_tensor,
                 strength=strength,
                 width=rounded_size[0],
                 height=rounded_size[1],
                 num_inference_steps=steps,
                 guidance_scale=cfg_scale,
                 generator=generator,
-                callback=callback,
-                callback_steps=1,
+                callback_on_step_end=callback,
                 output_type="np"
             )
             

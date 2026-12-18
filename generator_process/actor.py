@@ -255,7 +255,8 @@ class Actor:
                     if future.cancelled:
                         self._message_queue.put(Message.CANCEL)
                     response = self._response_queue.get()
-                    if response == Message.END:
+                    # NumPy 2 raises on `array == str`; guard the sentinel check.
+                    if isinstance(response, str) and response == Message.END:
                         future.set_done()
                     elif isinstance(response, TracedError):
                         response.base.__cause__ = Exception(response.trace)
