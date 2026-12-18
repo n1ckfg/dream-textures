@@ -45,6 +45,7 @@ if current_process().name != "__actor__":
     from .operators.dream_texture import DreamTexture, kill_generator
     from .property_groups.dream_prompt import DreamPrompt
     from .property_groups.seamless_result import SeamlessResult
+    from .property_groups.temporal import DreamTexturesTemporalSettings
     from .ui.presets import register_default_presets
     
     from . import engine
@@ -93,6 +94,7 @@ if current_process().name != "__actor__":
         bpy.types.Scene.dream_textures_last_execution_time = bpy.props.StringProperty(name="Last Execution Time", default="")
 
         bpy.types.Scene.dream_textures_viewport_enabled = BoolProperty(name="Viewport Enabled", default=False)
+        bpy.types.Scene.dream_textures_temporal = PointerProperty(type=DreamTexturesTemporalSettings)
         bpy.types.Scene.dream_textures_render_properties_enabled = BoolProperty(default=False)
         bpy.types.Scene.dream_textures_render_properties_prompt = PointerProperty(type=DreamPrompt)
         bpy.types.Scene.dream_textures_render_properties_pass_inputs = EnumProperty(name="Pass Inputs", items=pass_inputs)
@@ -150,5 +152,8 @@ if current_process().name != "__actor__":
 
         # Unregister the default backend
         bpy.utils.unregister_class(DiffusersBackend)
+
+        if hasattr(bpy.types.Scene, "dream_textures_temporal"):
+            del bpy.types.Scene.dream_textures_temporal
 
         kill_generator()

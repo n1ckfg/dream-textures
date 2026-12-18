@@ -5,6 +5,7 @@ from ..annotations import normal
 from ..annotations import openpose
 from ..annotations import ade20k
 from ..annotations import viewport
+from ..annotations import motion
 import numpy as np
 
 annotation_src = (
@@ -116,4 +117,37 @@ class NodeAnnotationViewport(DreamTexturesNode):
         context.update(color)
         return {
             'Viewport Color': color
+        }
+
+
+class NodeAnnotationMotion(DreamTexturesNode):
+    bl_idname = "dream_textures.node_annotation_motion"
+    bl_label = "Motion Vectors"
+
+    src: bpy.props.EnumProperty(name="", items=annotation_src, update=_update_annotation_inputs)
+
+    def init(self, context):
+        self.inputs.new("NodeSocketCollection", "Collection")
+
+        self.outputs.new("NodeSocketColor", "Motion Vectors")
+        self.outputs.new("NodeSocketColor", "Visibility")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "src")
+
+    def execute(self, context, collection):
+        mv, vis = motion.render_motion_vectors(
+            context.depsgraph,
+            collection=collection if self.src == 'collection' else None,
+        )
+        # Convert top-to-bottom motion outputs to bottom-to-top node socket image convention.
+        mv_rgba = np.zeros((mv.shape[0], mv.shape[1], 4), dtype=np.float32)
+        mv_rgba[..., :3] = np.flipud(mv)
+        mv_rgba[..., 3] = 1.0
+        vis_rgba = np.repeat(np.flipud(vis)[..., None], 4, axis=-1).astype(np.float32)
+        vis_rgba[..., 3] = 1.0
+        context.update(mv_rgba)
+        return {
+            'Motion Vectors': mv_rgba,
+            'Visibility': vis_rgba,
         }

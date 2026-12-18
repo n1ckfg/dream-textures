@@ -79,3 +79,13 @@ class Generator(Actor):
     @staticmethod
     def call(func, *args, **kwargs):
         return func(*args, **kwargs)
+
+    def reset_temporal_state(self, session_id: str | None = None):
+        import gc
+        sessions = getattr(self, "_temporal_sessions", None)
+        if sessions is not None:
+            if session_id is None:
+                sessions.clear()
+            else:
+                sessions.pop(session_id, None)
+        gc.collect()

@@ -154,6 +154,7 @@ class DiffusersBackend(Backend):
             'step_preview_mode': arguments.step_preview_mode,
             
             'sdxl_refiner_model': (checkpoint_lookup.get(self.sdxl_refiner_model) if self.use_sdxl_refiner else None),
+            'temporal': arguments.temporal,
         }
         future: Future
         match arguments.task:

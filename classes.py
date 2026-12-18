@@ -9,6 +9,7 @@ from .operators.notify_result import NotifyResult
 from .property_groups.control_net import ControlNet, ControlNetsAdd, ControlNetsRemove, ControlNetsAddMenu, BakeControlNetImage
 from .property_groups.dream_prompt import DreamPrompt
 from .property_groups.seamless_result import SeamlessResult
+from .property_groups.temporal import DreamTexturesTemporalSettings, ResetTemporalState
 from .ui.panels import dream_texture, history, upscaling, render_properties
 from .preferences import (
     OpenURL,
@@ -52,6 +53,8 @@ CLASSES = (
 
     NotifyResult,
 
+    ResetTemporalState,
+
     engine.DreamTexturesRenderEngineProperties,
     engine.DreamTexturesRenderEngine,
     engine.NewEngineNodeTree,
@@ -73,6 +76,7 @@ PREFERENCE_CLASSES = (
     ControlNet,
     DreamPrompt,
     SeamlessResult,
+    DreamTexturesTemporalSettings,
     UninstallDependencies,
     InstallDependencies,
     OpenURL,

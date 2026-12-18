@@ -8,6 +8,7 @@ import random
 from .prompt_to_image import Checkpoint, Scheduler, Optimizations, StepPreviewMode, step_latents, step_images, _configure_model_padding
 from ...api.models.seamless_axes import SeamlessAxes
 from ..future import Future
+from ..temporal import prepare_temporal_run
 from ...image_utils import image_to_np, size, resize, ImageOrPath
 
 
@@ -40,6 +41,8 @@ def image_to_image(
     # Stability SDK
     key: str | None = None,
 
+    temporal=None,
+
     **kwargs
 ) -> Generator[Future, None, None]:
     future = Future()
@@ -57,11 +60,12 @@ def image_to_image(
     pipe = optimizations.apply(pipe, device)
 
     # RNG
+    effective_seed = 0 if (temporal is not None and temporal.enabled and seed is None) else seed
     batch_size = len(prompt) if isinstance(prompt, list) else 1
     generator = []
     for _ in range(batch_size):
         gen = torch.Generator(device="cpu" if device in ("mps", "dml") else device) # MPS and DML do not support the `Generator` API
-        generator.append(gen.manual_seed(random.randrange(0, np.iinfo(np.uint32).max) if seed is None else seed))
+        generator.append(gen.manual_seed(random.randrange(0, np.iinfo(np.uint32).max) if effective_seed is None else effective_seed))
     if batch_size == 1:
         # Some schedulers don't handle a list of generators: https://github.com/huggingface/diffusers/issues/1909
         generator = generator[0]
@@ -81,11 +85,28 @@ def image_to_image(
     _configure_model_padding(pipe.unet, seamless_axes)
     _configure_model_padding(pipe.vae, seamless_axes)
 
+    temporal_ctx = prepare_temporal_run(
+        self,
+        pipe,
+        temporal,
+        device=device,
+        dtype=pipe.unet.dtype if hasattr(pipe, "unet") else torch.float32,
+        width=width,
+        height=height,
+        seed=effective_seed,
+        steps=steps,
+        model_key=str(model.path if isinstance(model, Checkpoint) else model),
+        batch_size=batch_size,
+    )
+
     # Inference
-    with torch.inference_mode() if device not in ('mps', "dml") else nullcontext():
+    with (torch.inference_mode() if device not in ('mps', "dml") else nullcontext()), \
+        (temporal_ctx.context() if temporal_ctx is not None else nullcontext()):
         def callback(pipe, step, timestep, callback_kwargs):
             if future.check_cancelled():
                 raise InterruptedError()
+            if temporal_ctx is not None:
+                temporal_ctx.on_step_end(step, callback_kwargs)
             future.add_response(step_latents(pipe, step_preview_mode, callback_kwargs["latents"], generator, step, steps))
             return callback_kwargs
         try:
@@ -100,7 +121,8 @@ def image_to_image(
                 callback_on_step_end=callback,
                 output_type="np"
             )
-            future.add_response(step_images(result.images, generator, steps, steps))
+            final_images = temporal_ctx.finalize(result.images) if temporal_ctx is not None else result.images
+            future.add_response(step_images(final_images, generator, steps, steps))
         except InterruptedError:
             pass
     

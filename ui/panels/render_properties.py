@@ -3,6 +3,7 @@ from .dream_texture import create_panel, prompt_panel, advanced_panel
 from ...property_groups.dream_prompt import backend_options
 from ...generator_process.models import ModelType
 from ...preferences import model_lookup, ensure_models_loaded
+from ...property_groups.temporal import draw_temporal_settings
 
 class RenderPropertiesPanel(bpy.types.Panel):
     """Panel for Dream Textures render properties"""
@@ -68,3 +69,22 @@ def render_properties_panels():
         if hasattr(panel, 'draw_header'):
             panel.draw_header = draw_decorator(panel.draw_header)
         yield panel
+
+    class TemporalStabilityPanel(bpy.types.Panel):
+        bl_label = "Temporal Stability"
+        bl_idname = "DREAM_PT_dream_render_properties_temporal"
+        bl_parent_id = RenderPropertiesPanel.bl_idname
+        bl_space_type = space_type
+        bl_region_type = region_type
+        bl_context = 'render'
+        bl_options = {'DEFAULT_CLOSED'}
+
+        def draw_header(self, context):
+            self.layout.enabled = context.scene.dream_textures_render_properties_enabled
+            self.layout.prop(context.scene.dream_textures_temporal, "enabled", text="")
+
+        def draw(self, context):
+            self.layout.enabled = context.scene.dream_textures_render_properties_enabled
+            draw_temporal_settings(self.layout, context, is_cycles=True)
+
+    yield TemporalStabilityPanel

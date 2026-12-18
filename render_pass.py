@@ -92,13 +92,22 @@ def unregister_render_pass():
     # cycles.CyclesRender.__del__ = del_original
 
 def _render_dream_textures_pass(self, layer, size, scene, render_pass, render_result):
+    combined_cache = None
+    depth_cache = None
+
     def combined():
-        self.update_stats("Dream Textures", "Applying color management transforms")
-        return image_utils.render_pass_to_np(layer.passes["Combined"], size, color_management=True, color_space="sRGB")
+        nonlocal combined_cache
+        if combined_cache is None:
+            self.update_stats("Dream Textures", "Applying color management transforms")
+            combined_cache = image_utils.render_pass_to_np(layer.passes["Combined"], size, color_management=True, color_space="sRGB")
+        return combined_cache
 
     def depth():
-        d = image_utils.render_pass_to_np(layer.passes["Depth"], size).squeeze(2)
-        return (1 - np.interp(d, [0, np.ma.masked_equal(d, d.max(), copy=False).max()], [0, 1]))
+        nonlocal depth_cache
+        if depth_cache is None:
+            d = image_utils.render_pass_to_np(layer.passes["Depth"], size).squeeze(2)
+            depth_cache = (1 - np.interp(d, [0, np.ma.masked_equal(d, d.max(), copy=False).max()], [0, 1]))
+        return depth_cache
 
     self.update_stats("Dream Textures", "Starting")
     
@@ -144,6 +153,38 @@ def _render_dream_textures_pass(self, layer, size, scene, render_pass, render_re
     generated_args: api.GenerationArguments = prompt.generate_args(bpy.context)
     generated_args.task = task
     generated_args.size = size
+
+    temporal_props = getattr(scene, "dream_textures_temporal", None)
+    if temporal_props is not None and temporal_props.enabled:
+        ms = temporal_props.motion_source
+        flow_source = None
+        if ms in ("auto", "optical_flow", "hybrid"):
+            pass_names = {p.name for p in layer.passes}
+            if "Combined" in pass_names:
+                flow_source = combined()[..., :3]
+            elif "Depth" in pass_names:
+                flow_source = np.repeat(depth()[..., None], 3, axis=-1).astype(np.float32)
+
+        motion_vectors = None
+        if ms in ("auto", "motion_vectors", "hybrid"):
+            pass_names = {p.name for p in layer.passes}
+            if "Vector" in pass_names:
+                vec = image_utils.render_pass_to_np(layer.passes["Vector"], size, top_to_bottom=True)
+                dx = vec[..., 0]
+                dy = -vec[..., 1]
+                if "Depth" in pass_names:
+                    raw_d = image_utils.render_pass_to_np(layer.passes["Depth"], size, top_to_bottom=True).squeeze(2)
+                    mesh_mask = (raw_d < raw_d.max() * 0.999).astype(np.float32)
+                else:
+                    mesh_mask = np.ones((size[1], size[0]), dtype=np.float32)
+                motion_vectors = np.stack([dx, dy, mesh_mask], axis=-1).astype(np.float32)
+
+        generated_args.temporal = temporal_props.to_config(
+            scene,
+            session_id="render_pass",
+            flow_source=flow_source,
+            motion_vectors=motion_vectors,
+        )
     self.update_stats("Dream Textures", "Generating...")
     future = backend.generate(
         generated_args,

@@ -11,6 +11,8 @@ from ..annotations import openpose
 from ..annotations import depth
 from ..annotations import normal
 from ..annotations import ade20k
+from ..annotations import viewport
+from ..annotations import motion
 from ... import api
 from ...property_groups.seamless_result import SeamlessAxes
 import threading
@@ -156,6 +158,41 @@ class NodeStableDiffusion(DreamTexturesNode):
             iterations=1,
             control_nets=[map_controlnet(c) for c in controlnets] if isinstance(controlnets, list) else ([map_controlnet(controlnets)] if controlnets is not None else [])
         )
+
+        scene = context.depsgraph.scene
+        temporal_props = getattr(scene, "dream_textures_temporal", None)
+        if temporal_props is not None and temporal_props.enabled:
+            ms = temporal_props.motion_source
+            flow_source = None
+            if ms in ("auto", "optical_flow", "hybrid"):
+                if source_image is not None:
+                    flow_source = source_image[..., :3]
+                else:
+                    try:
+                        vp = viewport.render_viewport_color(context.depsgraph, width=width, height=height)
+                        flow_source = image_utils.color_transform(np.flipud(vp), "Linear", "sRGB")[..., :3]
+                    except (StopIteration, RuntimeError):
+                        if depth_map is not None:
+                            g = image_utils.grayscale(np.flipud(depth_map))
+                            flow_source = np.repeat(g[..., None], 3, axis=-1).astype(np.float32)
+
+            motion_vectors = None
+            motion_vis = None
+            if ms in ("auto", "motion_vectors", "hybrid"):
+                try:
+                    motion_vectors, motion_vis = motion.render_motion_vectors(
+                        context.depsgraph, width=width, height=height
+                    )
+                except RuntimeError:
+                    pass
+
+            args.temporal = temporal_props.to_config(
+                scene,
+                session_id=f"engine:{self.name}",
+                flow_source=flow_source,
+                motion_vectors=motion_vectors,
+                motion_visibility=motion_vis,
+            )
         
         event = threading.Event()
         result = None

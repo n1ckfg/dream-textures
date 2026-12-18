@@ -12,6 +12,7 @@ from ..property_groups.dream_prompt import backend_options
 from .nodes.pipeline_nodes import NodeStableDiffusion
 from .nodes.input_nodes import NodeRenderProperties
 from ..generator_process import actor
+from ..property_groups.temporal import draw_temporal_settings
 from .. import image_utils
 
 class DreamTexturesRenderEngine(bpy.types.RenderEngine):
@@ -154,6 +155,21 @@ def engine_panels():
 
     # Render Properties
     yield from optimization_panels(RenderPanel, 'engine', get_prompt, "")
+
+    class TemporalStabilityEnginePanel(RenderPanel):
+        """Temporal stability controls for the Dream Textures render engine."""
+        bl_idname = "DREAM_PT_dream_panel_temporal_engine"
+        bl_label = "Temporal Stability"
+        bl_options = {'DEFAULT_CLOSED'}
+
+        def draw_header(self, context):
+            self.layout.prop(context.scene.dream_textures_temporal, "enabled", text="")
+
+        def draw(self, context):
+            super().draw(context)
+            draw_temporal_settings(self.layout, context, is_cycles=False)
+
+    yield TemporalStabilityEnginePanel
 
     class NodeTreeInputsPanel(RenderPanel):
         """Create a subpanel for format options"""
