@@ -6,6 +6,7 @@ from ..annotations import openpose
 from ..annotations import ade20k
 from ..annotations import viewport
 from ..annotations import motion
+from ..annotations import eevee
 import numpy as np
 
 annotation_src = (
@@ -150,4 +151,110 @@ class NodeAnnotationMotion(DreamTexturesNode):
         return {
             'Motion Vectors': mv_rgba,
             'Visibility': vis_rgba,
+        }
+
+
+class PreRenderEevee(bpy.types.Operator):
+    """Pre-render the active scene with Blender's EEVEE engine into the cache directory."""
+
+    bl_idname = "dream_textures.prerender_eevee"
+    bl_label = "Pre-render EEVEE"
+    bl_description = "Temporarily render the scene using EEVEE and save frames to the cache directory"
+
+    cache_dir: bpy.props.StringProperty(name="Cache Directory", default="", subtype='DIR_PATH')
+    animation: bpy.props.BoolProperty(name="Animation", default=False)
+
+    def execute(self, context):
+        try:
+            out_dir = eevee.prerender_eevee(
+                context.scene,
+                cache_dir=self.cache_dir,
+                animation=self.animation,
+            )
+            self.report({'INFO'}, f"Pre-rendered EEVEE output saved to {out_dir}")
+            return {'FINISHED'}
+        except Exception as ex:
+            self.report({'ERROR'}, str(ex))
+            return {'CANCELLED'}
+
+
+class NodeAnnotationEevee(DreamTexturesNode):
+    bl_idname = "dream_textures.node_annotation_eevee"
+    bl_label = "EEVEE Render"
+
+    mode: bpy.props.EnumProperty(
+        name="Mode",
+        items=(
+            ('LIVE', 'Live (EEVEE Viewport)', 'Render offscreen using EEVEE viewport material shading'),
+            ('PRERENDER', 'Pre-rendered Cache', 'Load full-quality pre-rendered EEVEE PNG frames from cache'),
+        ),
+        default='LIVE',
+    )
+    use_scene_lights: bpy.props.BoolProperty(
+        name="Scene Lights",
+        default=True,
+        description="Use scene lights in Live EEVEE viewport rendering",
+    )
+    use_scene_world: bpy.props.BoolProperty(
+        name="Scene World",
+        default=True,
+        description="Use scene world lighting in Live EEVEE viewport rendering",
+    )
+    use_color_management: bpy.props.BoolProperty(
+        name="Color Management",
+        default=True,
+        description="Apply scene view color management and convert back to Linear",
+    )
+    cache_dir: bpy.props.StringProperty(
+        name="Cache Directory",
+        default="",
+        subtype='DIR_PATH',
+        description="Directory for pre-rendered EEVEE PNG frames (defaults to system temp directory when blank)",
+    )
+
+    def init(self, context):
+        self.outputs.new("NodeSocketColor", "Color")
+        self.outputs.new("NodeSocketColor", "Depth")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "mode", text="")
+        if self.mode == 'LIVE':
+            layout.prop(self, "use_scene_lights")
+            layout.prop(self, "use_scene_world")
+            layout.prop(self, "use_color_management")
+        else:
+            layout.prop(self, "cache_dir", text="Cache")
+            row = layout.row(align=True)
+            op_still = row.operator(PreRenderEevee.bl_idname, text="Render Frame", icon='RENDER_STILL')
+            op_still.cache_dir = self.cache_dir
+            op_still.animation = False
+            op_anim = row.operator(PreRenderEevee.bl_idname, text="Render Animation", icon='RENDER_ANIMATION')
+            op_anim.cache_dir = self.cache_dir
+            op_anim.animation = True
+
+    def execute(self, context):
+        need_color = self.outputs['Color'].is_linked or not self.outputs['Depth'].is_linked
+        need_depth = self.outputs['Depth'].is_linked
+
+        color = None
+        depth_map = None
+
+        if need_color:
+            if self.mode == 'PRERENDER':
+                color = eevee.load_prerendered_eevee_frame(context.depsgraph, cache_dir=self.cache_dir)
+            else:
+                color = eevee.render_eevee_color(
+                    context.depsgraph,
+                    use_scene_lights=self.use_scene_lights,
+                    use_scene_world=self.use_scene_world,
+                    use_color_management=self.use_color_management,
+                )
+            context.update(color)
+
+        if need_depth:
+            depth_map = depth.render_depth_map(context.depsgraph, invert=True)
+
+        return {
+            'Color': color,
+            'Depth': depth_map,
         }

@@ -58,6 +58,8 @@ CLASSES = (
     engine.DreamTexturesRenderEngineProperties,
     engine.DreamTexturesRenderEngine,
     engine.NewEngineNodeTree,
+    engine.NewEeveeEngineNodeTree,
+    engine.PreRenderEevee,
     *engine.engine_panels(),
     
     # The order these are registered in matters

@@ -56,6 +56,7 @@ annotations_items = [
     nodeitems_utils.NodeItem(NodeAnnotationOpenPose.bl_idname),
     nodeitems_utils.NodeItem(NodeAnnotationADE20K.bl_idname),
     nodeitems_utils.NodeItem(NodeAnnotationViewport.bl_idname),
+    nodeitems_utils.NodeItem(NodeAnnotationEevee.bl_idname),
     nodeitems_utils.NodeItem(NodeAnnotationMotion.bl_idname),
 ]
 
@@ -110,6 +111,7 @@ def register():
     bpy.utils.register_class(NodeAnnotationOpenPose)
     bpy.utils.register_class(NodeAnnotationADE20K)
     bpy.utils.register_class(NodeAnnotationViewport)
+    bpy.utils.register_class(NodeAnnotationEevee)
     bpy.utils.register_class(NodeAnnotationMotion)
 
     bpy.utils.register_class(NodeMath)
@@ -160,6 +162,7 @@ def unregister():
     bpy.utils.unregister_class(NodeAnnotationOpenPose)
     bpy.utils.unregister_class(NodeAnnotationADE20K)
     bpy.utils.unregister_class(NodeAnnotationViewport)
+    bpy.utils.unregister_class(NodeAnnotationEevee)
     bpy.utils.unregister_class(NodeAnnotationMotion)
     
     bpy.utils.unregister_class(NodeMath)

@@ -11,6 +11,7 @@ from .annotations import depth
 from ..property_groups.dream_prompt import backend_options
 from .nodes.pipeline_nodes import NodeStableDiffusion
 from .nodes.input_nodes import NodeRenderProperties
+from .nodes.annotation_nodes import NodeAnnotationEevee
 from ..generator_process import actor
 from ..property_groups.temporal import draw_temporal_settings
 from .. import image_utils
@@ -104,6 +105,47 @@ class NewEngineNodeTree(bpy.types.Operator):
                     area.spaces.active.node_tree = node_tree
         return {'FINISHED'}
 
+class NewEeveeEngineNodeTree(bpy.types.Operator):
+    bl_idname = "dream_textures.new_eevee_engine_node_tree"
+    bl_label = "New EEVEE Node Tree"
+    bl_description = "Create a Dream Textures node tree wired with an EEVEE Render node for Image-to-Image rendering"
+
+    def execute(self, context):
+        bpy.ops.node.new_node_tree(type=DreamTexturesNodeTree.bl_idname, name="Dream Textures EEVEE")
+        node_tree = bpy.data.node_groups[-1]
+
+        node_props = node_tree.nodes.new(type=NodeRenderProperties.bl_idname)
+        node_props.location = (-250, 200)
+
+        node_eevee = node_tree.nodes.new(type=NodeAnnotationEevee.bl_idname)
+        node_eevee.location = (-250, -50)
+
+        node_sd = node_tree.nodes.new(type=NodeStableDiffusion.bl_idname)
+        node_sd.location = (150, 150)
+        node_sd.task = 'image_to_image'
+        node_sd.inputs['Noise Strength'].default_value = 0.5
+        node_sd.prompt.backend = context.scene.dream_textures_render_engine.backend
+
+        node_out = node_tree.nodes.new(type="NodeGroupOutput")
+        node_out.location = (500, 150)
+        if bpy.app.version[0] > 3:
+            node_tree.interface.new_socket('Image', description="Output of the final image.", in_out='OUTPUT', socket_type='NodeSocketColor')
+        else:
+            node_tree.outputs.new('NodeSocketColor', 'Image')
+
+        node_tree.links.new(node_props.outputs['Resolution X'], node_sd.inputs['Width'])
+        node_tree.links.new(node_props.outputs['Resolution Y'], node_sd.inputs['Height'])
+        node_tree.links.new(node_eevee.outputs['Color'], node_sd.inputs['Source Image'])
+        node_tree.links.new(node_sd.outputs['Image'], node_out.inputs['Image'])
+
+        context.scene.dream_textures_render_engine.node_tree = node_tree
+
+        for area in context.screen.areas:
+            if area.type == 'NODE_EDITOR':
+                if area.spaces.active.tree_type == DreamTexturesNodeTree.bl_idname:
+                    area.spaces.active.node_tree = node_tree
+        return {'FINISHED'}
+
 def draw_device(self, context):
     scene = context.scene
     layout = self.layout
@@ -112,6 +154,8 @@ def draw_device(self, context):
 
     if context.engine == DreamTexturesRenderEngine.bl_idname:
         layout.template_ID(scene.dream_textures_render_engine, "node_tree", text="Node Tree", new=NewEngineNodeTree.bl_idname)
+        row = layout.row()
+        row.operator(NewEeveeEngineNodeTree.bl_idname, icon='SHADING_RENDERED')
         layout.prop(scene.dream_textures_render_engine, "backend")
 
 def _poll_node_tree(self, value):
@@ -133,6 +177,8 @@ def engine_panels():
     bpy.types.RENDER_PT_color_management.COMPAT_ENGINES.add(DreamTexturesRenderEngine.bl_idname)
     bpy.types.RENDER_PT_stamp.COMPAT_ENGINES.add(DreamTexturesRenderEngine.bl_idname)
     bpy.types.RENDER_PT_format.COMPAT_ENGINES.add(DreamTexturesRenderEngine.bl_idname)
+    if hasattr(bpy.types, "RENDER_PT_film"):
+        bpy.types.RENDER_PT_film.COMPAT_ENGINES.add(DreamTexturesRenderEngine.bl_idname)
     bpy.types.DATA_PT_lens.COMPAT_ENGINES.add(DreamTexturesRenderEngine.bl_idname)
     def get_prompt(context):
         return context.scene.dream_textures_engine_prompt

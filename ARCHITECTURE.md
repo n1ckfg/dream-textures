@@ -97,7 +97,7 @@ Reduces frame-to-frame boiling across animated renders for both **3D scenes** an
 - **Cross-Frame Session State (`TemporalSession`)**: Cached per `session_id` inside the persistent `Generator` actor, automatically resetting on `frame == frame_start`, non-consecutive frames, resolution/model changes, or `ResetTemporalState`.
 
 ### 6. Custom Node-Based Render Engine (`engine/`)
-Dream Textures registers a standalone Blender Render Engine (`DreamTexturesRenderEngine`, `bl_idname = "DREAM_TEXTURES"`) backed by a custom node graph (`DreamTexturesNodeTree`), with render-properties integration for `TemporalStabilityEnginePanel`:
+Dream Textures registers a standalone Blender Render Engine (`DreamTexturesRenderEngine`, `bl_idname = "DREAM_TEXTURES"`) backed by a custom node graph (`DreamTexturesNodeTree`), with render-properties integration for `TemporalStabilityEnginePanel` and one-click setup operators (`NewEngineNodeTree`, `NewEeveeEngineNodeTree`):
 - **Execution Model (`engine/node_executor.py`)**: Evaluates the node graph lazily starting from `GROUP_OUTPUT`, caching intermediate node outputs per render pass and reporting node progress to Blender's render stats.
 - **Node Categories (`engine/nodes/`)**:
   - **Pipeline Nodes (`pipeline_nodes.py`)**: `NodeStableDiffusion` (executes diffusion tasks and attaches `TemporalConfig` with captured viewport/source frames and 3D motion vectors when enabled) and `NodeControlNet` (binds scene collections or images to ControlNet models).
@@ -106,7 +106,8 @@ Dream Textures registers a standalone Blender Render Engine (`DreamTexturesRende
     - **Normal (`normal.py`)**: Renders world/camera-space normal maps.
     - **OpenPose (`openpose.py`)**: Projects tagged Blender Armature bones (`ArmatureOpenPoseData`, `BoneOpenPoseData`) into 2D OpenPose rig skeletons.
     - **ADE20K (`ade20k.py`)**: Renders semantic segmentation color maps from tagged scene objects (`ObjectADE20KData`).
-    - **Viewport (`viewport.py`)**: Captures OpenGL viewport renders (including Grease Pencil objects).
+    - **Viewport (`viewport.py`)**: Captures OpenGL viewport renders (including Grease Pencil objects) and provides shared `find_view3d()` viewport lookup.
+    - **EEVEE (`eevee.py`, `NodeAnnotationEevee`, `PreRenderEevee`)**: Renders EEVEE-shaded Color and Z-Depth either via live offscreen viewport material shading (`MATERIAL` mode + scene lights/world) or via full-quality pre-rendered EEVEE PNG frame caches (`BLENDER_EEVEE` / `BLENDER_EEVEE_NEXT`).
     - **Motion Vectors (`motion.py`, `NodeAnnotationMotion`)**: Renders 3D screen-space backward motion vectors and depth-consistency visibility masks across deforming/rigid meshes using a Metal/OpenGL `GPUShaderCreateInfo` shader.
   - **Input & Utility Nodes (`input_nodes.py`, `utility_nodes.py`)**: Math, random seed, string manipulation, image cropping/resizing/joining, color correction, branching (`NodeSwitch`), and frame path output nodes.
 
@@ -154,7 +155,7 @@ dream-textures/
 │   ├── node_tree.py            # DreamTexturesNodeTree definition
 │   ├── node_executor.py        # Lazy DAG evaluator for the render node tree
 │   ├── nodes/                  # Pipeline, Input, Annotation, and Utility nodes
-│   └── annotations/            # Offscreen GPU renderers for Depth, Normal, Motion Vectors, OpenPose, ADE20K, Viewport
+│   └── annotations/            # Offscreen GPU renderers for Depth, Normal, Motion Vectors, OpenPose, ADE20K, Viewport, EEVEE
 ├── operators/                  # Blender operators (DreamTexture, ProjectDreamTexture, Upscale, History, etc.)
 ├── property_groups/            # Blender PropertyGroups (DreamPrompt, ControlNet, SeamlessResult, TemporalSettings)
 ├── ui/                         # Sidebar panels across spaces (Image, Shader, 3D View, Render) & Presets

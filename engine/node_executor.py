@@ -73,6 +73,7 @@ class NodeExecutionContext:
                             }
                             self.start(node)
                             result = node.execute(self, **kwargs)
+                            self.cache[node] = result
         self.end(node)
         return result
 
