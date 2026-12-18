@@ -4,7 +4,12 @@ from ...property_groups.dream_prompt import backend_options
 from ...generator_process.models import ModelType
 from ...preferences import model_lookup, ensure_models_loaded
 from ...property_groups.temporal import draw_temporal_settings
-from ...render_pass import EEVEE_ENGINES, SUPPORTED_RENDER_PASS_ENGINES, EEVEE_OUTPUT_IMAGE_NAME
+from ...render_pass import (
+    EEVEE_ENGINES,
+    SUPPORTED_RENDER_PASS_ENGINES,
+    EEVEE_OUTPUT_IMAGE_NAME,
+    EEVEE_COMPOSITOR_NODE_NAME,
+)
 
 class RenderPropertiesPanel(bpy.types.Panel):
     """Panel for Dream Textures render properties"""
@@ -34,10 +39,13 @@ class RenderPropertiesPanel(bpy.types.Panel):
         layout.prop(context.scene.dream_textures_render_properties_prompt, "strength")
         layout.prop(context.scene, "dream_textures_render_properties_pass_inputs")
         if context.scene.render.engine in EEVEE_ENGINES:
+            layout.prop(context.scene, "dream_textures_eevee_recomposite")
             layout.prop(context.scene, "dream_textures_eevee_overwrite_output")
+            layout.operator("dream_textures.expose_eevee_in_compositor", icon='NODETREE')
             box = layout.box()
             box.use_property_split = False
-            box.label(text=f"EEVEE output writes to '{EEVEE_OUTPUT_IMAGE_NAME}' image", icon="INFO")
+            box.label(text=f"EEVEE exposes output via the '{EEVEE_COMPOSITOR_NODE_NAME}' Compositor node", icon="INFO")
+            box.label(text=f"('{EEVEE_OUTPUT_IMAGE_NAME}' image; Render Layers pins are Cycles-only)")
         if context.scene.dream_textures_render_properties_pass_inputs != 'color':
             if not bpy.context.view_layer.use_pass_z:
                 box = layout.box()

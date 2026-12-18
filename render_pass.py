@@ -26,6 +26,7 @@ pass_inputs = [
 EEVEE_ENGINES = ('BLENDER_EEVEE', 'BLENDER_EEVEE_NEXT')
 SUPPORTED_RENDER_PASS_ENGINES = ('CYCLES', *EEVEE_ENGINES)
 EEVEE_OUTPUT_IMAGE_NAME = "Dream Textures Output"
+EEVEE_COMPOSITOR_NODE_NAME = "Dream Textures"
 _NON_STILL_FORMATS = {'FFMPEG', 'AVI_JPEG', 'AVI_RAW'}
 _LINEAR_OUTPUT_FORMATS = {'OPEN_EXR', 'OPEN_EXR_MULTILAYER', 'HDR'}
 
@@ -38,6 +39,9 @@ _eevee_state = {
     "capture": None,
     "last_result": None,
     "cancelled": False,
+    "frame_count": 0,
+    "needs_recomposite": False,
+    "recompositing": False,
 }
 
 
@@ -519,11 +523,194 @@ def _save_eevee_output_to_disk(dream_pixels: np.ndarray, scene):
             pass
 
 
+def _get_scene_compositor_tree(scene, create_if_missing: bool = False):
+    is_blender_5 = hasattr(scene, "compositing_node_group")
+    if is_blender_5:
+        tree = scene.compositing_node_group
+        if tree is not None or not create_if_missing:
+            return tree
+        scene.render.use_compositing = True
+        tree = bpy.data.node_groups.new("Compositing", type="CompositorNodeTree")
+        scene.compositing_node_group = tree
+        rl = tree.nodes.new("CompositorNodeRLayers")
+        if hasattr(rl, "scene"):
+            rl.scene = scene
+        view_layer = _get_active_view_layer(scene)
+        if view_layer is not None and hasattr(rl, "layer"):
+            try:
+                rl.layer = view_layer.name
+            except Exception:
+                pass
+        group_out = tree.nodes.new("NodeGroupOutput")
+        if hasattr(group_out, "location"):
+            group_out.location = (400, 0)
+        tree.interface.new_socket(
+            name="Image",
+            in_out='OUTPUT',
+            socket_type='NodeSocketColor',
+        )
+        group_in = group_out.inputs.get("Image") if hasattr(group_out.inputs, "get") else None
+        if group_in is None and len(group_out.inputs) > 0:
+            group_in = group_out.inputs[0]
+        if "Image" in rl.outputs and group_in is not None:
+            tree.links.new(rl.outputs["Image"], group_in)
+        return tree
+
+    if not getattr(scene, "use_nodes", False):
+        if not create_if_missing:
+            return None
+        scene.render.use_compositing = True
+        scene.use_nodes = True
+    tree = getattr(scene, "node_tree", None)
+    if tree is None:
+        return None
+    if create_if_missing:
+        rl = next(
+            (n for n in tree.nodes if getattr(n, "bl_idname", "") == "CompositorNodeRLayers"),
+            None,
+        )
+        if rl is None:
+            rl = tree.nodes.new("CompositorNodeRLayers")
+            if hasattr(rl, "scene"):
+                rl.scene = scene
+            view_layer = _get_active_view_layer(scene)
+            if view_layer is not None and hasattr(rl, "layer"):
+                try:
+                    rl.layer = view_layer.name
+                except Exception:
+                    pass
+        comp = next(
+            (n for n in tree.nodes if getattr(n, "bl_idname", "") == "CompositorNodeComposite"),
+            None,
+        )
+        if comp is None:
+            comp = tree.nodes.new("CompositorNodeComposite")
+            if "Image" in rl.outputs and "Image" in comp.inputs:
+                tree.links.new(rl.outputs["Image"], comp.inputs["Image"])
+    return tree
+
+
+def ensure_eevee_compositor_node(scene, image=None, *, create_tree_if_missing: bool = False):
+    """Ensure a 'Dream Textures' Image node exists in the scene Compositor and points to the EEVEE output image."""
+    out_img = image or bpy.data.images.get(EEVEE_OUTPUT_IMAGE_NAME)
+    if out_img is None:
+        scale = getattr(scene.render, "resolution_percentage", 100) / 100.0
+        size_x = max(1, int(scene.render.resolution_x * scale))
+        size_y = max(1, int(scene.render.resolution_y * scale))
+        out_img = bpy.data.images.new(
+            EEVEE_OUTPUT_IMAGE_NAME,
+            width=size_x,
+            height=size_y,
+            alpha=True,
+        )
+        try:
+            out_img.colorspace_settings.name = 'sRGB'
+        except Exception:
+            pass
+
+    tree = _get_scene_compositor_tree(scene, create_if_missing=create_tree_if_missing)
+    if tree is None:
+        return None
+
+    matching = [
+        n for n in tree.nodes
+        if getattr(n, "bl_idname", "") == "CompositorNodeImage"
+        and (
+            getattr(n, "name", "") == EEVEE_COMPOSITOR_NODE_NAME
+            or getattr(n, "label", "") == EEVEE_COMPOSITOR_NODE_NAME
+            or (getattr(n, "image", None) is not None and getattr(n.image, "name", "") == EEVEE_OUTPUT_IMAGE_NAME)
+        )
+    ]
+
+    if not matching:
+        node = tree.nodes.new("CompositorNodeImage")
+        node.name = EEVEE_COMPOSITOR_NODE_NAME
+        node.label = EEVEE_COMPOSITOR_NODE_NAME
+        rl = next(
+            (n for n in tree.nodes if getattr(n, "bl_idname", "") == "CompositorNodeRLayers"),
+            None,
+        )
+        if hasattr(node, "location"):
+            if rl is not None and hasattr(rl, "location"):
+                node.location = (rl.location.x, rl.location.y - 320)
+            else:
+                node.location = (-200, -320)
+        matching = [node]
+
+    for node in matching:
+        node.image = out_img
+        if hasattr(node, "update"):
+            try:
+                node.update()
+            except Exception:
+                pass
+
+    if hasattr(out_img, "update"):
+        try:
+            out_img.update()
+        except Exception:
+            pass
+    if hasattr(tree, "update_tag"):
+        try:
+            tree.update_tag()
+        except Exception:
+            pass
+
+    wm = getattr(getattr(bpy, "context", None), "window_manager", None)
+    if wm is not None:
+        for window in getattr(wm, "windows", ()):
+            screen = getattr(window, "screen", None)
+            if screen is None:
+                continue
+            for area in getattr(screen, "areas", ()):
+                if getattr(area, "type", None) in ('NODE_EDITOR', 'IMAGE_EDITOR'):
+                    try:
+                        area.tag_redraw()
+                    except Exception:
+                        pass
+
+    return matching[0]
+
+
+def _compositor_node_is_linked(node) -> bool:
+    if node is None:
+        return False
+    outputs = getattr(node, "outputs", ())
+    sockets = outputs.values() if isinstance(outputs, dict) else outputs
+    return any(bool(getattr(sock, "is_linked", False)) for sock in sockets)
+
+
+def _schedule_eevee_recomposite(scene):
+    if getattr(getattr(bpy, "app", None), "background", False) or _eevee_state.get("recompositing", False):
+        return
+    _eevee_state["recompositing"] = True
+
+    def _recomposite_once():
+        try:
+            with suspend_eevee_render_pass():
+                bpy.ops.render.render()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            _eevee_state["recompositing"] = False
+        return None
+
+    bpy.app.timers.register(_recomposite_once, first_interval=0.05)
+
+
+@_persistent
+def _eevee_render_init(scene, depsgraph=None):
+    _eevee_state["frame_count"] = 0
+    _eevee_state["needs_recomposite"] = False
+    _eevee_state["cancelled"] = False
+
+
 @_persistent
 def _eevee_render_pre(scene, depsgraph=None):
     _cleanup_eevee_capture_state()
     if not _is_eevee_render_pass_active(scene):
         return
+    _eevee_state["frame_count"] = _eevee_state.get("frame_count", 0) + 1
     scale = scene.render.resolution_percentage / 100.0
     size_x = int(scene.render.resolution_x * scale)
     size_y = int(scene.render.resolution_y * scale)
@@ -618,13 +805,15 @@ def _eevee_render_post(scene, depsgraph=None):
                 test_break=lambda: _eevee_state.get("cancelled", False),
             )
 
-            image_utils.np_to_bpy(
+            out_img = image_utils.np_to_bpy(
                 dream_pixels,
                 name=EEVEE_OUTPUT_IMAGE_NAME,
                 existing_image=bpy.data.images.get(EEVEE_OUTPUT_IMAGE_NAME),
                 color_space="sRGB",
                 top_to_bottom=True,
             )
+            comp_node = ensure_eevee_compositor_node(scene, image=out_img, create_tree_if_missing=False)
+            _eevee_state["needs_recomposite"] = _compositor_node_is_linked(comp_node)
             _eevee_state["last_result"] = {
                 "frame": int(scene.frame_current),
                 "pixels": dream_pixels,
@@ -652,23 +841,54 @@ def _eevee_render_write(scene, depsgraph=None):
 @_persistent
 def _eevee_render_cancel(scene, depsgraph=None):
     _eevee_state["cancelled"] = True
+    _eevee_state["needs_recomposite"] = False
+    _eevee_state["frame_count"] = 0
     _eevee_state["last_result"] = None
     _cleanup_eevee_capture_state()
 
 
 @_persistent
 def _eevee_render_complete(scene, depsgraph=None):
+    needs_recomposite = _eevee_state.get("needs_recomposite", False)
+    frame_count = _eevee_state.get("frame_count", 0)
+    _eevee_state["needs_recomposite"] = False
+    _eevee_state["frame_count"] = 0
     _eevee_state["last_result"] = None
     _cleanup_eevee_capture_state()
+    if (
+        needs_recomposite
+        and frame_count == 1
+        and getattr(scene, "dream_textures_eevee_recomposite", True)
+        and _is_eevee_render_pass_active(scene)
+    ):
+        _schedule_eevee_recomposite(scene)
 
 
 _EEVEE_HANDLERS = (
+    ("render_init", _eevee_render_init),
     ("render_pre", _eevee_render_pre),
     ("render_post", _eevee_render_post),
     ("render_write", _eevee_render_write),
     ("render_cancel", _eevee_render_cancel),
     ("render_complete", _eevee_render_complete),
 )
+
+
+class ExposeEeveeInCompositor(bpy.types.Operator):
+    """Add a 'Dream Textures' Image node in the Compositor linked to EEVEE's Dream Textures output."""
+
+    bl_idname = "dream_textures.expose_eevee_in_compositor"
+    bl_label = "Add Dream Textures to Compositor"
+    bl_description = "Add a 'Dream Textures' Image node in the Compositor linked to EEVEE's Dream Textures output"
+
+    def execute(self, context):
+        try:
+            ensure_eevee_compositor_node(context.scene, create_tree_if_missing=True)
+            self.report({'INFO'}, f"Added '{EEVEE_COMPOSITOR_NODE_NAME}' node to Compositor")
+            return {'FINISHED'}
+        except Exception as ex:
+            self.report({'ERROR'}, str(ex))
+            return {'CANCELLED'}
 
 
 def register_render_pass():

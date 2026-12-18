@@ -10,6 +10,7 @@ from .property_groups.control_net import ControlNet, ControlNetsAdd, ControlNets
 from .property_groups.dream_prompt import DreamPrompt
 from .property_groups.seamless_result import SeamlessResult
 from .property_groups.temporal import DreamTexturesTemporalSettings, ResetTemporalState
+from .render_pass import ExposeEeveeInCompositor
 from .ui.panels import dream_texture, history, upscaling, render_properties
 from .preferences import (
     OpenURL,
@@ -54,6 +55,7 @@ CLASSES = (
     NotifyResult,
 
     ResetTemporalState,
+    ExposeEeveeInCompositor,
 
     engine.DreamTexturesRenderEngineProperties,
     engine.DreamTexturesRenderEngine,

@@ -36,7 +36,13 @@ if current_process().name != "__actor__":
                 del sys.modules[name]
     clear_modules() # keep before all addon imports
 
-    from .render_pass import register_render_pass, unregister_render_pass, pass_inputs
+    from .render_pass import (
+        register_render_pass,
+        unregister_render_pass,
+        pass_inputs,
+        EEVEE_ENGINES,
+        ensure_eevee_compositor_node,
+    )
     from .prompt_engineering import *
     from .operators.open_latest_version import check_for_updates
     from .operators.project import framebuffer_arguments
@@ -95,9 +101,24 @@ if current_process().name != "__actor__":
 
         bpy.types.Scene.dream_textures_viewport_enabled = BoolProperty(name="Viewport Enabled", default=False)
         bpy.types.Scene.dream_textures_temporal = PointerProperty(type=DreamTexturesTemporalSettings)
-        bpy.types.Scene.dream_textures_render_properties_enabled = BoolProperty(default=False)
+        def _on_render_properties_enabled_update(self, context):
+            if self.dream_textures_render_properties_enabled and self.render.engine in EEVEE_ENGINES:
+                try:
+                    ensure_eevee_compositor_node(self, create_tree_if_missing=False)
+                except Exception:
+                    pass
+
+        bpy.types.Scene.dream_textures_render_properties_enabled = BoolProperty(
+            default=False,
+            update=_on_render_properties_enabled_update,
+        )
         bpy.types.Scene.dream_textures_render_properties_prompt = PointerProperty(type=DreamPrompt)
         bpy.types.Scene.dream_textures_render_properties_pass_inputs = EnumProperty(name="Pass Inputs", items=pass_inputs)
+        bpy.types.Scene.dream_textures_eevee_recomposite = BoolProperty(
+            name="Auto Re-composite",
+            default=True,
+            description="Re-evaluate the Compositor into Render Result after a single-frame EEVEE render when the 'Dream Textures' Compositor node is linked",
+        )
         bpy.types.Scene.dream_textures_eevee_overwrite_output = BoolProperty(
             name="Overwrite Render Output",
             default=True,
@@ -162,5 +183,7 @@ if current_process().name != "__actor__":
             del bpy.types.Scene.dream_textures_temporal
         if hasattr(bpy.types.Scene, "dream_textures_eevee_overwrite_output"):
             del bpy.types.Scene.dream_textures_eevee_overwrite_output
+        if hasattr(bpy.types.Scene, "dream_textures_eevee_recomposite"):
+            del bpy.types.Scene.dream_textures_eevee_recomposite
 
         kill_generator()
