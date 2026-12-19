@@ -199,6 +199,7 @@ def prerender_eevee(scene, cache_dir: str = "", animation: bool = False) -> str:
     prev_use_file_extension = render.use_file_extension
     prev_use_overwrite = render.use_overwrite
     prev_use_placeholder = render.use_placeholder
+    prev_media_type = getattr(image_settings, "media_type", None)
     prev_file_format = image_settings.file_format
     prev_color_mode = image_settings.color_mode
     prev_color_depth = image_settings.color_depth
@@ -210,6 +211,8 @@ def prerender_eevee(scene, cache_dir: str = "", animation: bool = False) -> str:
         render.use_file_extension = True
         render.use_overwrite = True
         render.use_placeholder = False
+        if hasattr(image_settings, "media_type"):
+            image_settings.media_type = 'IMAGE'
         image_settings.file_format = 'PNG'
         image_settings.color_mode = 'RGBA'
         image_settings.color_depth = '8'
@@ -229,6 +232,7 @@ def prerender_eevee(scene, cache_dir: str = "", animation: bool = False) -> str:
             lambda: setattr(render, "use_file_extension", prev_use_file_extension),
             lambda: setattr(render, "use_overwrite", prev_use_overwrite),
             lambda: setattr(render, "use_placeholder", prev_use_placeholder),
+            lambda: setattr(image_settings, "media_type", prev_media_type) if prev_media_type is not None else None,
             lambda: setattr(image_settings, "file_format", prev_file_format),
             lambda: setattr(image_settings, "color_mode", prev_color_mode),
             lambda: setattr(image_settings, "color_depth", prev_color_depth),

@@ -1,6 +1,8 @@
 import contextlib
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import traceback
@@ -42,6 +44,11 @@ _eevee_state = {
     "frame_count": 0,
     "needs_recomposite": False,
     "recompositing": False,
+    "init_ran": False,
+    "video_buffer": None,
+    "encoding_video": False,
+    "scratch_save_image": None,
+    "retired_images": [],
 }
 
 
@@ -459,24 +466,448 @@ def _cleanup_eevee_capture_state():
                 shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def _find_captured_exr(temp_dir: str, prefix: str) -> str | None:
+def _cleanup_eevee_video_buffer(video_buffer=None):
+    if video_buffer is None:
+        video_buffer = _eevee_state.get("video_buffer")
+        _eevee_state["video_buffer"] = None
+    if video_buffer is not None:
+        video_dir = video_buffer.get("dir")
+        if video_dir:
+            shutil.rmtree(video_dir, ignore_errors=True)
+
+
+def _find_captured_exr(temp_dir: str, prefix: str, frame: int | None = None) -> str | None:
     if not temp_dir or not os.path.isdir(temp_dir):
         return None
-    for name in sorted(os.listdir(temp_dir)):
-        if name.startswith(prefix) and name.lower().endswith(".exr"):
-            return os.path.join(temp_dir, name)
+    entries = os.listdir(temp_dir)
+    lower_map = {name.lower(): name for name in entries}
+
+    if frame is not None:
+        frame_tag = f"-{abs(frame):04d}" if frame < 0 else f"{frame:04d}"
+        for candidate in (
+            f"{prefix}{frame_tag}.exr",
+            f"{prefix}_{frame_tag}.exr",
+            f"{prefix}{frame}.exr",
+            f"{prefix}_{frame}.exr",
+        ):
+            match = lower_map.get(candidate.lower())
+            if match is not None:
+                return os.path.join(temp_dir, match)
+
+    for candidate in (f"{prefix}.exr", f"{prefix}_.exr"):
+        match = lower_map.get(candidate.lower())
+        if match is not None:
+            return os.path.join(temp_dir, match)
+
+    prefix_lower = prefix.lower()
+    matches = sorted(
+        name for name in entries
+        if name.lower().startswith(prefix_lower) and name.lower().endswith(".exr")
+    )
+    if matches:
+        return os.path.join(temp_dir, matches[-1])
     return None
 
 
-def _load_exr_pass(path: str) -> np.ndarray:
-    img = bpy.data.images.load(path, check_existing=False)
+def _is_valid_bpy_image(img) -> bool:
+    if img is None:
+        return False
     try:
-        return image_utils.bpy_to_np(img, color_space=None, top_to_bottom=True)
-    finally:
+        name = img.name
+    except ReferenceError:
+        return False
+    return bpy.data.images.get(name) == img
+
+
+def _cleanup_eevee_scratch_images():
+    to_remove = []
+    img = _eevee_state.get("scratch_save_image")
+    _eevee_state["scratch_save_image"] = None
+    if img is not None:
+        to_remove.append(img)
+    retired = _eevee_state.get("retired_images")
+    if retired:
+        to_remove.extend(retired)
+        _eevee_state["retired_images"] = []
+    for img in to_remove:
+        if _is_valid_bpy_image(img):
+            try:
+                bpy.data.images.remove(img)
+            except Exception:
+                pass
+
+
+def _get_eevee_scratch_save_image(width: int, height: int, float_buffer: bool):
+    img = _eevee_state.get("scratch_save_image")
+    if _is_valid_bpy_image(img):
+        if (
+            img.size[0] == width
+            and img.size[1] == height
+            and bool(img.is_float) == bool(float_buffer)
+        ):
+            return img
+        _eevee_state.setdefault("retired_images", []).append(img)
+    img = bpy.data.images.new(
+        "_DreamTexturesEeveeSave",
+        width=width,
+        height=height,
+        alpha=True,
+        float_buffer=float_buffer,
+    )
+    _eevee_state["scratch_save_image"] = img
+    return img
+
+
+def _prepare_eevee_output_image(scene, size: tuple[int, int]):
+    width, height = size
+    existing = bpy.data.images.get(EEVEE_OUTPUT_IMAGE_NAME)
+    replaced = False
+    if existing is not None and existing.type in ("RENDER_RESULT", "COMPOSITING"):
+        existing = None
+        replaced = True
+    elif existing is not None and (existing.size[0] != width or existing.size[1] != height):
         try:
-            bpy.data.images.remove(img)
+            existing.scale(width, height)
+        except Exception:
+            _eevee_state.setdefault("retired_images", []).append(existing)
+            existing = None
+            replaced = True
+    if existing is None:
+        existing = bpy.data.images.new(
+            EEVEE_OUTPUT_IMAGE_NAME,
+            width=width,
+            height=height,
+            alpha=True,
+        )
+        try:
+            existing.colorspace_settings.name = "sRGB"
         except Exception:
             pass
+    if replaced:
+        tree = _get_scene_compositor_tree(scene, create_if_missing=False)
+        if tree is not None:
+            has_node = any(
+                getattr(n, "bl_idname", "") == "CompositorNodeImage"
+                and (
+                    getattr(n, "name", "") == EEVEE_COMPOSITOR_NODE_NAME
+                    or getattr(n, "label", "") == EEVEE_COMPOSITOR_NODE_NAME
+                )
+                for n in tree.nodes
+            )
+            if has_node:
+                ensure_eevee_compositor_node(scene, image=existing, create_tree_if_missing=False)
+    return existing
+
+
+def _load_exr_pass(path: str) -> np.ndarray:
+    try:
+        import OpenImageIO as oiio
+        inp = oiio.ImageInput.open(path)
+        if inp is not None:
+            try:
+                pixels = inp.read_image("float")
+            finally:
+                inp.close()
+            if pixels is not None:
+                return image_utils.rgba(np.asarray(pixels, dtype=np.float32))
+    except ImportError:
+        pass
+    img = bpy.data.images.load(path, check_existing=False)
+    _eevee_state.setdefault("retired_images", []).append(img)
+    return image_utils.bpy_to_np(img, color_space=None, top_to_bottom=True)
+
+
+def _save_eevee_frame_png(dream_pixels: np.ndarray, out_path: str):
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    pixels = image_utils.rgba(image_utils.to_dtype(dream_pixels, np.float32))
+    try:
+        from PIL import Image
+        rgba_u8 = np.rint(np.clip(pixels, 0.0, 1.0) * 255.0).astype(np.uint8)
+        Image.fromarray(rgba_u8, mode="RGBA").save(out_path)
+        return
+    except ImportError:
+        pass
+    height, width = pixels.shape[:2]
+    temp_img = _get_eevee_scratch_save_image(width, height, float_buffer=False)
+    temp_img.colorspace_settings.name = "sRGB"
+    bottom_to_top = np.flipud(pixels).astype(np.float32, copy=False)
+    temp_img.pixels.foreach_set(bottom_to_top.ravel())
+    temp_img.filepath_raw = out_path
+    temp_img.file_format = 'PNG'
+    temp_img.save()
+
+
+_FFMPEG_VIDEO_PROPS = (
+    "format",
+    "codec",
+    "constant_rate_factor",
+    "custom_constant_rate_factor",
+    "ffmpeg_preset",
+    "ffmpeg_prores_profile",
+    "video_bitrate",
+    "minrate",
+    "maxrate",
+    "muxrate",
+    "gopsize",
+    "max_b_frames",
+    "use_max_b_frames",
+    "buffersize",
+    "packetsize",
+    "use_autosplit",
+    "use_lossless_output",
+)
+
+
+def _snapshot_video_encode_config(scene) -> dict:
+    render = scene.render
+    image_settings = render.image_settings
+    ffmpeg_cfg = {}
+    if hasattr(render, "ffmpeg") and image_settings.file_format == 'FFMPEG':
+        ffmpeg = render.ffmpeg
+        for prop in _FFMPEG_VIDEO_PROPS:
+            if hasattr(ffmpeg, prop):
+                ffmpeg_cfg[prop] = getattr(ffmpeg, prop)
+    return {
+        "resolution_x": int(render.resolution_x),
+        "resolution_y": int(render.resolution_y),
+        "resolution_percentage": int(render.resolution_percentage),
+        "pixel_aspect_x": float(render.pixel_aspect_x),
+        "pixel_aspect_y": float(render.pixel_aspect_y),
+        "fps": int(render.fps),
+        "fps_base": float(render.fps_base),
+        "frame_start": int(scene.frame_start),
+        "frame_end": int(scene.frame_end),
+        "frame_step": int(scene.frame_step),
+        "filepath": bpy.path.abspath(render.filepath) if render.filepath else "",
+        "use_file_extension": bool(render.use_file_extension),
+        "use_overwrite": bool(render.use_overwrite),
+        "media_type": getattr(image_settings, "media_type", None),
+        "file_format": image_settings.file_format,
+        "quality": int(getattr(image_settings, "quality", 90)),
+        "ffmpeg": ffmpeg_cfg,
+    }
+
+
+def _build_video_frame_files(video_buffer: dict, config: dict) -> list[str]:
+    captured_frames = sorted(video_buffer.get("frames", []), key=lambda item: item[0])
+    if not captured_frames:
+        return []
+    frame_map = {frame: fname for frame, fname in captured_frames}
+    frame_start = int(config["frame_start"])
+    frame_end = int(config["frame_end"])
+    frame_files = []
+    last_fname = captured_frames[0][1]
+    for f in range(frame_start, frame_end + 1):
+        if f in frame_map:
+            last_fname = frame_map[f]
+        frame_files.append(last_fname)
+    return frame_files
+
+
+_VIDEO_ENCODE_SUBPROCESS_SCRIPT = """import json, os, sys
+import bpy
+
+job_path = sys.argv[sys.argv.index("--") + 1]
+with open(job_path, "r", encoding="utf-8") as fh:
+    job = json.load(fh)
+
+video_dir = job["video_dir"]
+frame_files = job["frame_files"]
+config = job["config"]
+
+enc_scene = bpy.data.scenes.new("_DreamTexturesEeveeVideoEncode")
+enc_render = enc_scene.render
+enc_render.resolution_x = config["resolution_x"]
+enc_render.resolution_y = config["resolution_y"]
+enc_render.resolution_percentage = config["resolution_percentage"]
+enc_render.pixel_aspect_x = config["pixel_aspect_x"]
+enc_render.pixel_aspect_y = config["pixel_aspect_y"]
+enc_render.fps = config["fps"]
+enc_render.fps_base = config["fps_base"]
+enc_scene.frame_start = int(config["frame_start"])
+enc_scene.frame_end = int(config["frame_end"])
+enc_scene.frame_step = int(config["frame_step"])
+enc_render.use_sequencer = True
+enc_render.use_compositing = False
+enc_render.filepath = config["filepath"]
+enc_render.use_file_extension = config["use_file_extension"]
+enc_render.use_overwrite = config["use_overwrite"]
+
+enc_img_settings = enc_render.image_settings
+if config["media_type"] is not None and hasattr(enc_img_settings, "media_type"):
+    enc_img_settings.media_type = config["media_type"]
+enc_img_settings.file_format = config["file_format"]
+if hasattr(enc_img_settings, "quality"):
+    try:
+        enc_img_settings.quality = config["quality"]
+    except (TypeError, ValueError):
+        pass
+
+if config["file_format"] == "FFMPEG" and hasattr(enc_render, "ffmpeg"):
+    enc_ffmpeg = enc_render.ffmpeg
+    for prop, val in config["ffmpeg"].items():
+        try:
+            setattr(enc_ffmpeg, prop, val)
+        except (TypeError, ValueError):
+            pass
+    try:
+        enc_ffmpeg.audio_codec = "NONE"
+    except (TypeError, ValueError):
+        pass
+
+enc_scene.display_settings.display_device = "sRGB"
+enc_scene.view_settings.view_transform = "Standard"
+enc_scene.view_settings.look = "None"
+enc_scene.view_settings.exposure = 0.0
+enc_scene.view_settings.gamma = 1.0
+
+enc_scene.sequence_editor_create()
+se = enc_scene.sequence_editor
+strips = se.strips if hasattr(se, "strips") else se.sequences
+strip = strips.new_image(
+    name="DreamTexturesFrames",
+    filepath=os.path.join(video_dir, frame_files[0]),
+    channel=1,
+    frame_start=int(config["frame_start"]),
+)
+for fname in frame_files[1:]:
+    strip.elements.append(fname)
+
+bpy.ops.render.render("EXEC_DEFAULT", animation=True, scene=enc_scene.name)
+"""
+
+
+def _encode_eevee_video_via_subprocess(video_buffer: dict, config: dict):
+    try:
+        video_dir = video_buffer.get("dir", "")
+        frame_files = _build_video_frame_files(video_buffer, config)
+        if not video_dir or not frame_files:
+            return
+        job_path = os.path.join(video_dir, "encode_job.json")
+        script_path = os.path.join(video_dir, "encode_job.py")
+        with open(job_path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {"video_dir": video_dir, "frame_files": frame_files, "config": config},
+                fh,
+            )
+        with open(script_path, "w", encoding="utf-8") as fh:
+            fh.write(_VIDEO_ENCODE_SUBPROCESS_SCRIPT)
+        subprocess.run(
+            [
+                bpy.app.binary_path,
+                "--background",
+                "--factory-startup",
+                "--python",
+                script_path,
+                "--",
+                job_path,
+            ],
+            check=True,
+        )
+    except Exception:
+        traceback.print_exc()
+    finally:
+        _cleanup_eevee_video_buffer(video_buffer)
+        _eevee_state["encoding_video"] = False
+
+
+def _encode_eevee_video_from_buffer(video_buffer: dict, config: dict):
+    enc_scene = None
+    try:
+        video_dir = video_buffer.get("dir", "")
+        frame_files = _build_video_frame_files(video_buffer, config)
+        if not video_dir or not frame_files:
+            return
+
+        frame_start = int(config["frame_start"])
+        frame_end = int(config["frame_end"])
+
+        with suspend_eevee_render_pass():
+            enc_scene = bpy.data.scenes.new("_DreamTexturesEeveeVideoEncode")
+            enc_render = enc_scene.render
+            enc_render.resolution_x = config["resolution_x"]
+            enc_render.resolution_y = config["resolution_y"]
+            enc_render.resolution_percentage = config["resolution_percentage"]
+            enc_render.pixel_aspect_x = config["pixel_aspect_x"]
+            enc_render.pixel_aspect_y = config["pixel_aspect_y"]
+            enc_render.fps = config["fps"]
+            enc_render.fps_base = config["fps_base"]
+            enc_scene.frame_start = frame_start
+            enc_scene.frame_end = frame_end
+            enc_scene.frame_step = int(config["frame_step"])
+            enc_render.use_sequencer = True
+            enc_render.use_compositing = False
+            enc_render.filepath = config["filepath"]
+            enc_render.use_file_extension = config["use_file_extension"]
+            enc_render.use_overwrite = config["use_overwrite"]
+
+            enc_img_settings = enc_render.image_settings
+            if config["media_type"] is not None and hasattr(enc_img_settings, "media_type"):
+                enc_img_settings.media_type = config["media_type"]
+            enc_img_settings.file_format = config["file_format"]
+            if hasattr(enc_img_settings, "quality"):
+                try:
+                    enc_img_settings.quality = config["quality"]
+                except (TypeError, ValueError):
+                    pass
+
+            if config["file_format"] == 'FFMPEG' and hasattr(enc_render, "ffmpeg"):
+                enc_ffmpeg = enc_render.ffmpeg
+                for prop, val in config["ffmpeg"].items():
+                    try:
+                        setattr(enc_ffmpeg, prop, val)
+                    except (TypeError, ValueError):
+                        pass
+                try:
+                    enc_ffmpeg.audio_codec = 'NONE'
+                except (TypeError, ValueError):
+                    pass
+
+            # Avoid double view-transform (e.g. AgX) on already tone-mapped sRGB frames.
+            enc_scene.display_settings.display_device = 'sRGB'
+            enc_scene.view_settings.view_transform = 'Standard'
+            enc_scene.view_settings.look = 'None'
+            enc_scene.view_settings.exposure = 0.0
+            enc_scene.view_settings.gamma = 1.0
+
+            enc_scene.sequence_editor_create()
+            se = enc_scene.sequence_editor
+            strips = se.strips if hasattr(se, "strips") else se.sequences
+            strip = strips.new_image(
+                name="DreamTexturesFrames",
+                filepath=os.path.join(video_dir, frame_files[0]),
+                channel=1,
+                frame_start=frame_start,
+            )
+            for fname in frame_files[1:]:
+                strip.elements.append(fname)
+
+            bpy.ops.render.render('EXEC_DEFAULT', animation=True, scene=enc_scene.name)
+    except Exception:
+        traceback.print_exc()
+    finally:
+        if enc_scene is not None:
+            try:
+                bpy.data.scenes.remove(enc_scene)
+            except Exception:
+                pass
+        _cleanup_eevee_video_buffer(video_buffer)
+        _eevee_state["encoding_video"] = False
+
+
+def _schedule_or_run_eevee_video_encode(video_buffer: dict, config: dict):
+    _eevee_state["encoding_video"] = True
+    if getattr(getattr(bpy, "app", None), "background", False):
+        _encode_eevee_video_via_subprocess(video_buffer, config)
+        return
+
+    def _encode_once():
+        _encode_eevee_video_from_buffer(video_buffer, config)
+        return None
+
+    bpy.app.timers.register(_encode_once, first_interval=0.05)
 
 
 def _save_eevee_output_to_disk(dream_pixels: np.ndarray, scene):
@@ -485,6 +916,9 @@ def _save_eevee_output_to_disk(dream_pixels: np.ndarray, scene):
         return
 
     out_path = bpy.path.abspath(scene.render.frame_path(frame=scene.frame_current))
+    if fmt == 'PNG':
+        _save_eevee_frame_png(dream_pixels, out_path)
+        return
     out_dir = os.path.dirname(out_path)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -495,32 +929,20 @@ def _save_eevee_output_to_disk(dream_pixels: np.ndarray, scene):
         pixels = image_utils.scene_color_transform(pixels, scene=scene, inverse=True, color_space="sRGB")
 
     height, width = pixels.shape[:2]
-    temp_img = bpy.data.images.new(
-        "_DreamTexturesEeveeSave",
-        width=width,
-        height=height,
-        alpha=True,
-        float_buffer=is_linear,
-    )
+    temp_img = _get_eevee_scratch_save_image(width, height, float_buffer=is_linear)
+    target_cs = "Linear" if is_linear else "sRGB"
     try:
-        target_cs = "Linear" if is_linear else "sRGB"
-        try:
-            temp_img.colorspace_settings.name = target_cs
-        except TypeError:
-            if target_cs == "Linear":
-                temp_img.colorspace_settings.name = "Linear Rec.709"
-            else:
-                raise
-        bottom_to_top = np.flipud(pixels).astype(np.float32, copy=False)
-        temp_img.pixels.foreach_set(bottom_to_top.ravel())
-        temp_img.filepath_raw = out_path
-        temp_img.file_format = fmt
-        temp_img.save()
-    finally:
-        try:
-            bpy.data.images.remove(temp_img)
-        except Exception:
-            pass
+        temp_img.colorspace_settings.name = target_cs
+    except TypeError:
+        if target_cs == "Linear":
+            temp_img.colorspace_settings.name = "Linear Rec.709"
+        else:
+            raise
+    bottom_to_top = np.flipud(pixels).astype(np.float32, copy=False)
+    temp_img.pixels.foreach_set(bottom_to_top.ravel())
+    temp_img.filepath_raw = out_path
+    temp_img.file_format = fmt
+    temp_img.save()
 
 
 def _get_scene_compositor_tree(scene, create_if_missing: bool = False):
@@ -698,19 +1120,7 @@ def _schedule_eevee_recomposite(scene):
     bpy.app.timers.register(_recomposite_once, first_interval=0.05)
 
 
-@_persistent
-def _eevee_render_init(scene, depsgraph=None):
-    _eevee_state["frame_count"] = 0
-    _eevee_state["needs_recomposite"] = False
-    _eevee_state["cancelled"] = False
-
-
-@_persistent
-def _eevee_render_pre(scene, depsgraph=None):
-    _cleanup_eevee_capture_state()
-    if not _is_eevee_render_pass_active(scene):
-        return
-    _eevee_state["frame_count"] = _eevee_state.get("frame_count", 0) + 1
+def _validate_eevee_resolution(scene) -> tuple[int, int] | None:
     scale = scene.render.resolution_percentage / 100.0
     size_x = int(scene.render.resolution_x * scale)
     size_y = int(scene.render.resolution_y * scale)
@@ -719,34 +1129,71 @@ def _eevee_render_pre(scene, depsgraph=None):
             f"Dream Textures EEVEE Pass: Image dimensions must be multiples of 64 "
             f"(e.g. 512x512, 512x768), closest is {round(size_x / 64) * 64}x{round(size_y / 64) * 64}"
         )
-        return
+        return None
+    return (size_x, size_y)
+
+
+@_persistent
+def _eevee_render_init(scene, depsgraph=None):
+    _cleanup_eevee_capture_state()
+    _cleanup_eevee_video_buffer()
+    _cleanup_eevee_scratch_images()
+    _eevee_state["frame_count"] = 0
+    _eevee_state["needs_recomposite"] = False
     _eevee_state["cancelled"] = False
     _eevee_state["last_result"] = None
+    _eevee_state["init_ran"] = True
+    if not _is_eevee_render_pass_active(scene):
+        return
+    size = _validate_eevee_resolution(scene)
+    if size is None:
+        return
+    _prepare_eevee_output_image(scene, size)
     _eevee_state["capture"] = _setup_eevee_compositor_capture(scene)
+    if (
+        scene.render.image_settings.file_format in _NON_STILL_FORMATS
+        and getattr(scene, "dream_textures_eevee_overwrite_output", True)
+    ):
+        _eevee_state["video_buffer"] = {
+            "dir": tempfile.mkdtemp(prefix="dt_eevee_video_"),
+            "frames": [],
+        }
+
+
+@_persistent
+def _eevee_render_pre(scene, depsgraph=None):
+    if not _is_eevee_render_pass_active(scene):
+        return
+    if _eevee_state.get("capture") is None and not _eevee_state.get("init_ran", False):
+        size = _validate_eevee_resolution(scene)
+        if size is None:
+            return
+        _prepare_eevee_output_image(scene, size)
+        _eevee_state["capture"] = _setup_eevee_compositor_capture(scene)
+    _eevee_state["frame_count"] = _eevee_state.get("frame_count", 0) + 1
+    _eevee_state["cancelled"] = False
+    _eevee_state["last_result"] = None
 
 
 @_persistent
 def _eevee_render_post(scene, depsgraph=None):
     capture = _eevee_state.get("capture")
-    _eevee_state["capture"] = None
     if capture is None:
         return
 
+    if not _is_eevee_render_pass_active(scene):
+        return
+
     temp_dir = capture.get("temp_dir")
+    frame = int(scene.frame_current)
+    combined_path = _find_captured_exr(temp_dir, "dt_combined", frame=frame)
+    depth_path = _find_captured_exr(temp_dir, "dt_depth", frame=frame)
+    vector_path = _find_captured_exr(temp_dir, "dt_vector", frame=frame)
     try:
-        _restore_eevee_compositor_capture(capture)
-
-        if not _is_eevee_render_pass_active(scene):
-            return
-
         scale = scene.render.resolution_percentage / 100.0
         size_x = int(scene.render.resolution_x * scale)
         size_y = int(scene.render.resolution_y * scale)
         size = (size_x, size_y)
-
-        combined_path = _find_captured_exr(temp_dir, "dt_combined")
-        depth_path = _find_captured_exr(temp_dir, "dt_depth")
-        vector_path = _find_captured_exr(temp_dir, "dt_vector")
 
         combined_cache = None
         depth_cache = None
@@ -815,15 +1262,19 @@ def _eevee_render_post(scene, depsgraph=None):
             comp_node = ensure_eevee_compositor_node(scene, image=out_img, create_tree_if_missing=False)
             _eevee_state["needs_recomposite"] = _compositor_node_is_linked(comp_node)
             _eevee_state["last_result"] = {
-                "frame": int(scene.frame_current),
+                "frame": frame,
                 "pixels": dream_pixels,
             }
         except Exception:
             traceback.print_exc()
             raise
     finally:
-        if temp_dir:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        for path in (combined_path, depth_path, vector_path):
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
 
 @_persistent
@@ -833,7 +1284,20 @@ def _eevee_render_write(scene, depsgraph=None):
     if not getattr(scene, "dream_textures_eevee_overwrite_output", True):
         return
     last_result = _eevee_state.get("last_result")
-    if last_result is None or last_result.get("frame") != int(scene.frame_current):
+    frame = int(scene.frame_current)
+    if last_result is None or last_result.get("frame") != frame:
+        return
+    if scene.render.image_settings.file_format in _NON_STILL_FORMATS:
+        video_buffer = _eevee_state.get("video_buffer")
+        if video_buffer is None:
+            video_buffer = {
+                "dir": tempfile.mkdtemp(prefix="dt_eevee_video_"),
+                "frames": [],
+            }
+            _eevee_state["video_buffer"] = video_buffer
+        fname = f"frame_{'m' if frame < 0 else 'p'}{abs(frame):06d}.png"
+        _save_eevee_frame_png(last_result["pixels"], os.path.join(video_buffer["dir"], fname))
+        video_buffer["frames"].append((frame, fname))
         return
     _save_eevee_output_to_disk(last_result["pixels"], scene)
 
@@ -844,22 +1308,42 @@ def _eevee_render_cancel(scene, depsgraph=None):
     _eevee_state["needs_recomposite"] = False
     _eevee_state["frame_count"] = 0
     _eevee_state["last_result"] = None
+    _eevee_state["init_ran"] = False
     _cleanup_eevee_capture_state()
+    _cleanup_eevee_video_buffer()
+    _cleanup_eevee_scratch_images()
 
 
 @_persistent
 def _eevee_render_complete(scene, depsgraph=None):
     needs_recomposite = _eevee_state.get("needs_recomposite", False)
     frame_count = _eevee_state.get("frame_count", 0)
+    video_buffer = _eevee_state.get("video_buffer")
+    was_active = _is_eevee_render_pass_active(scene)
     _eevee_state["needs_recomposite"] = False
     _eevee_state["frame_count"] = 0
     _eevee_state["last_result"] = None
+    _eevee_state["init_ran"] = False
+    _eevee_state["video_buffer"] = None
     _cleanup_eevee_capture_state()
+    _cleanup_eevee_scratch_images()
+    if (
+        video_buffer is not None
+        and video_buffer.get("frames")
+        and was_active
+        and getattr(scene, "dream_textures_eevee_overwrite_output", True)
+        and not _eevee_state.get("encoding_video", False)
+    ):
+        config = _snapshot_video_encode_config(scene)
+        _schedule_or_run_eevee_video_encode(video_buffer, config)
+        return
+    if video_buffer is not None:
+        _cleanup_eevee_video_buffer(video_buffer)
     if (
         needs_recomposite
         and frame_count == 1
         and getattr(scene, "dream_textures_eevee_recomposite", True)
-        and _is_eevee_render_pass_active(scene)
+        and was_active
     ):
         _schedule_eevee_recomposite(scene)
 
@@ -961,7 +1445,10 @@ def unregister_render_pass():
             del cycles.CyclesRender._render_dream_textures_pass
 
     _cleanup_eevee_capture_state()
+    _cleanup_eevee_video_buffer()
+    _cleanup_eevee_scratch_images()
     _eevee_state["last_result"] = None
+    _eevee_state["init_ran"] = False
 
     handlers = getattr(getattr(bpy, "app", None), "handlers", None)
     if handlers is not None:
