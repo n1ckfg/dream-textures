@@ -1,10 +1,16 @@
+from __future__ import annotations
+
 from contextlib import contextmanager
 import math
 import sys
 
 import numpy as np
-import torch
-import torch.nn.functional as F
+try:  # The Blender frontend imports this module (via generator_process); ML deps live only in the actor.
+    import torch
+    import torch.nn.functional as F
+except ImportError:  # pragma: no cover - frontend process
+    torch = None  # type: ignore
+    F = None  # type: ignore
 
 RAFT_MAX_SIDE = 640
 LK_MAX_SIDE = 1024
@@ -404,6 +410,8 @@ class CrossFrameAttnProcessor:
         first_kv: dict,
         prev_kv: dict,
         next_prev_kv: dict,
+        depth_weight: torch.Tensor | None = None,
+        latent_grid: tuple[int, int] | None = None,
     ):
         self.layer_name = layer_name
         self.mode = mode
@@ -413,7 +421,34 @@ class CrossFrameAttnProcessor:
         self.first_kv = first_kv
         self.prev_kv = prev_kv
         self.next_prev_kv = next_prev_kv
+        self.depth_weight = depth_weight
+        self.latent_grid = latent_grid
+        self._token_weight_cache: dict[int, torch.Tensor] = {}
         self._call_idx = 0
+
+    def _token_weights(self, seq_len: int) -> torch.Tensor | None:
+        """Per-token depth weight (1, 1, seq_len, 1) for a latent grid matching `seq_len`, or None."""
+        if self.depth_weight is None or self.latent_grid is None or seq_len <= 0:
+            return None
+        cached = self._token_weight_cache.get(seq_len)
+        if cached is not None:
+            return cached
+        gh, gw = self.latent_grid
+        if gh <= 0 or gw <= 0:
+            return None
+        w = max(1, int(round(math.sqrt(seq_len * gw / gh))))
+        if seq_len % w != 0:
+            return None
+        h = seq_len // w
+        if h * w != seq_len:
+            return None
+        if (h, w) == self.depth_weight.shape[-2:]:
+            wt = self.depth_weight.reshape(1, 1, seq_len, 1)
+        else:
+            wt = F.interpolate(self.depth_weight, size=(h, w), mode="bilinear", align_corners=False)
+            wt = wt.reshape(1, 1, seq_len, 1)
+        self._token_weight_cache[seq_len] = wt
+        return wt
 
     def __call__(
         self,
@@ -500,7 +535,14 @@ class CrossFrameAttnProcessor:
                     out_cf = F.scaled_dot_product_attention(
                         query, cat_k, cat_v, attn_mask=None, dropout_p=0.0, is_causal=False
                     )
-                    if self.weight < 1.0:
+                    token_weights = self._token_weights(seq_len)
+                    if token_weights is not None:
+                        out_self = F.scaled_dot_product_attention(
+                            query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False
+                        )
+                        eff = (self.weight * token_weights).to(device=out_self.device, dtype=out_self.dtype)
+                        hidden_states = out_self + eff * (out_cf - out_self)
+                    elif self.weight < 1.0:
                         out_self = F.scaled_dot_product_attention(
                             query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False
                         )
@@ -536,6 +578,27 @@ class CrossFrameAttnProcessor:
         return hidden_states
 
 
+def _depth_weight_numpy(depth, near_factor: float, far_factor: float) -> np.ndarray | None:
+    """Normalized depth (1 = near camera, 0 = far/background) -> (H, W) float32 weights in [min(near, far), max(near, far)], or None if unusable."""
+    if depth is None:
+        return None
+    try:
+        d = np.asarray(depth, dtype=np.float32)
+    except (TypeError, ValueError):
+        return None
+    if d.ndim == 3:
+        if d.shape[-1] == 1:
+            d = d[..., 0]
+        elif d.shape[0] == 1:
+            d = d[0]
+        else:
+            return None
+    if d.ndim != 2 or d.size == 0 or not np.isfinite(d).all():
+        return None
+    d = np.clip(d, 0.0, 1.0)
+    return (near_factor + (far_factor - near_factor) * (1.0 - d)).astype(np.float32)
+
+
 def stabilize_frame(
     cur_img_np: np.ndarray,
     prev_img_tensor: torch.Tensor | None,
@@ -543,6 +606,7 @@ def stabilize_frame(
     strength: float,
     sigma: float,
     device,
+    depth_weight: torch.Tensor | None = None,
 ) -> tuple[np.ndarray, torch.Tensor]:
     """Motion-compensated temporal bilateral filter damping shimmer without ghosting edges."""
     arr = np.asarray(cur_img_np, dtype=np.float32)
@@ -553,7 +617,10 @@ def stabilize_frame(
         warped = warp_image(prev_img_tensor.to(device=device, dtype=torch.float32), warp, mode="bicubic")
         inv_2sigma2 = 1.0 / (2.0 * max(sigma, 1e-4) ** 2)
         range_w = torch.exp(-(cur - warped).square().mean(dim=1, keepdim=True) * inv_2sigma2)
-        cur = cur.lerp(warped, strength * visible * range_w)
+        factor = strength * visible * range_w
+        if depth_weight is not None:
+            factor = factor * depth_weight
+        cur = cur.lerp(warped, factor)
     out_np = cur[0].permute(1, 2, 0).clamp(0.0, 1.0).cpu().numpy()
     return out_np, cur.detach().cpu()
 
@@ -606,6 +673,26 @@ class TemporalRunContext:
         self._step_latents = {}
         self._next_prev_kv = {}
         self._frame_index = 0 if flow.first else session.frame_index + 1
+        self._depth_weight_base = None
+        self._depth_weight_cache = {}
+        if getattr(config, "depth_weighting", False) and getattr(config, "depth", None) is not None:
+            self._depth_weight_base = _depth_weight_numpy(
+                config.depth, float(config.depth_near_factor), float(config.depth_far_factor)
+            )
+
+    def depth_weight_at(self, size, device) -> torch.Tensor | None:
+        """Cached (1, 1, h, w) float32 temporal weight map resized to `size`, or None if depth weighting is unavailable."""
+        if self._depth_weight_base is None:
+            return None
+        key = (int(size[0]), int(size[1]), str(device))
+        cached = self._depth_weight_cache.get(key)
+        if cached is None:
+            t = torch.from_numpy(np.ascontiguousarray(self._depth_weight_base)).unsqueeze(0).unsqueeze(0)
+            if t.shape[-2:] != key[:2]:
+                t = F.interpolate(t, size=key[:2], mode="bilinear", align_corners=False)
+            cached = t.to(device=device, dtype=torch.float32)
+            self._depth_weight_cache[key] = cached
+        return cached
 
     @contextmanager
     def context(self):
@@ -648,6 +735,14 @@ class TemporalRunContext:
         if self.config.cross_frame_attention != "off" and self.config.cross_frame_weight > 0.0 and hasattr(self.pipe, "unet"):
             orig_processors = dict(self.pipe.unet.attn_processors)
             new_processors = {}
+            attn_depth_weight = None
+            attn_latent_grid = None
+            if self._depth_weight_base is not None:
+                vae_scale = getattr(self.pipe, "vae_scale_factor", 8)
+                h_lat = max(1, int(self.size[0]) // int(vae_scale))
+                w_lat = max(1, int(self.size[1]) // int(vae_scale))
+                attn_depth_weight = self.depth_weight_at((h_lat, w_lat), self.device)
+                attn_latent_grid = (h_lat, w_lat)
             for key, proc in orig_processors.items():
                 if key.endswith("attn1.processor"):
                     new_processors[key] = CrossFrameAttnProcessor(
@@ -659,6 +754,8 @@ class TemporalRunContext:
                         first_kv=self.session.first_kv,
                         prev_kv=self.session.prev_kv,
                         next_prev_kv=self._next_prev_kv,
+                        depth_weight=attn_depth_weight,
+                        latent_grid=attn_latent_grid,
                     )
                 else:
                     new_processors[key] = proc
@@ -691,7 +788,11 @@ class TemporalRunContext:
                 warped_prev = warp_image(prev_lat.to(device=latents.device, dtype=torch.float32), warp, mode="bicubic")
                 warped_prev = warped_prev.to(dtype=latents.dtype)
                 alpha = self.config.latent_anchor * 0.5 * (1.0 + math.cos(math.pi * progress / max(self.config.anchor_end, 1e-4)))
-                latents = latents.lerp(warped_prev, alpha * visible.to(dtype=latents.dtype))
+                factor = alpha * visible.to(dtype=latents.dtype)
+                depth_w = self.depth_weight_at(latents.shape[-2:], latents.device)
+                if depth_w is not None:
+                    factor = factor * depth_w.to(dtype=latents.dtype)
+                latents = latents.lerp(warped_prev, factor)
                 callback_kwargs["latents"] = latents
 
         self._step_latents[step] = latents.detach().cpu()
@@ -707,6 +808,7 @@ class TemporalRunContext:
                 float(self.config.stabilize_strength),
                 float(self.config.stabilize_sigma),
                 self.device,
+                depth_weight=self.depth_weight_at(batch.shape[1:3], self.device),
             )
             if batch.shape[0] > 1:
                 out = batch.copy()
@@ -721,6 +823,7 @@ class TemporalRunContext:
                 float(self.config.stabilize_strength),
                 float(self.config.stabilize_sigma),
                 self.device,
+                depth_weight=self.depth_weight_at(np.asarray(images[0]).shape[:2], self.device),
             )
             out = [out_0, *images[1:]]
         else:

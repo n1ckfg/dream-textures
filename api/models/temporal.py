@@ -27,3 +27,7 @@ class TemporalConfig:
     flow_source: Any = None
     motion_vectors: Any = None
     motion_visibility: Any = None
+    depth: Any = None            # optional (H, W) float32 numpy depth map, 1 = near camera, 0 = far/background
+    depth_weighting: bool = False
+    depth_near_factor: float = 0.25   # temporal effect multiplier at the nearest depth
+    depth_far_factor: float = 1.0     # temporal effect multiplier at the farthest depth

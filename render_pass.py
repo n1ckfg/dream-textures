@@ -181,6 +181,7 @@ def _run_dream_textures_generation(
             session_id=session_id,
             flow_source=flow_source,
             motion_vectors=motion_vectors,
+            depth=get_depth() if (temporal_props.depth_weighting and has_depth()) else None,
         )
 
     if update_stats is not None:

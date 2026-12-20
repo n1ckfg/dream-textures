@@ -86,6 +86,27 @@ class DreamTexturesTemporalSettings(bpy.types.PropertyGroup):
         max=0.25,
         description="Color similarity threshold for bilateral stabilization (higher blends more aggressively)",
     )
+    depth_weighting: BoolProperty(
+        name="Depth-Aware Weighting",
+        default=False,
+        description="Weight temporal effect by camera distance - less blending near camera to reduce ghosting, full effect far away",
+    )
+    depth_near_factor: FloatProperty(
+        name="Near Factor",
+        default=0.25,
+        min=0.0,
+        max=1.0,
+        subtype='FACTOR',
+        description="Temporal effect multiplier at the nearest depth",
+    )
+    depth_far_factor: FloatProperty(
+        name="Far Factor",
+        default=1.0,
+        min=0.0,
+        max=1.0,
+        subtype='FACTOR',
+        description="Temporal effect multiplier at the farthest depth",
+    )
 
     def to_config(
         self,
@@ -94,6 +115,7 @@ class DreamTexturesTemporalSettings(bpy.types.PropertyGroup):
         flow_source=None,
         motion_vectors=None,
         motion_visibility=None,
+        depth=None,
     ) -> TemporalConfig:
         return TemporalConfig(
             enabled=bool(self.enabled),
@@ -113,6 +135,10 @@ class DreamTexturesTemporalSettings(bpy.types.PropertyGroup):
             flow_source=flow_source,
             motion_vectors=motion_vectors,
             motion_visibility=motion_visibility,
+            depth=depth,
+            depth_weighting=bool(self.depth_weighting),
+            depth_near_factor=float(self.depth_near_factor),
+            depth_far_factor=float(self.depth_far_factor),
         )
 
 
@@ -168,6 +194,12 @@ def draw_temporal_settings(layout, context, is_cycles: bool = False):
     col.prop(temporal, "stabilize_strength", slider=True)
     if temporal.stabilize_strength > 0.0:
         col.prop(temporal, "stabilize_sigma")
+
+    col.separator()
+    col.prop(temporal, "depth_weighting")
+    if temporal.depth_weighting:
+        col.prop(temporal, "depth_near_factor", slider=True)
+        col.prop(temporal, "depth_far_factor", slider=True)
 
     layout.separator()
     row = layout.row()
