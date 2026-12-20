@@ -53,6 +53,9 @@ def warp_image(src: torch.Tensor, bwd_flow: torch.Tensor, mode: str = "bilinear"
     orig_device = src.device
     src_f32 = src.float()
     flow_f32 = bwd_flow.to(device=orig_device, dtype=torch.float32)
+    if flow_f32.shape[0] == 1 and src_f32.shape[0] > 1:
+        # A single per-frame flow applies to every image/latent in the batch.
+        flow_f32 = flow_f32.expand(src_f32.shape[0], -1, -1, -1)
 
     h, w = src_f32.shape[-2:]
     coords = _base_grid(h, w, orig_device) + flow_f32
@@ -82,6 +85,24 @@ def _blur2d(x: torch.Tensor, sigma: float) -> torch.Tensor:
     k = (k / k.sum()).expand(x.shape[1], 1, -1)
     x = F.conv2d(F.pad(x, (radius, radius, 0, 0), mode="replicate"), k.unsqueeze(2), groups=x.shape[1])
     return F.conv2d(F.pad(x, (0, 0, radius, radius), mode="replicate"), k.unsqueeze(3), groups=x.shape[1])
+
+
+def variance_preserving_anchor(
+    cur: torch.Tensor, warped_prev: torch.Tensor, factor: torch.Tensor | float, sigma: float = 1.0
+) -> torch.Tensor:
+    """Blend latents toward a warped reference without draining high-frequency energy.
+
+    A plain lerp between partially decorrelated latents (further low-passed by sub-pixel warping)
+    loses variance, so the scheduler sees a latent that is less noisy than its timestep implies and
+    the denoiser under-generates detail. Here the low band (structure / color) is blended directly,
+    and the high band is blended then rescaled to the current latent's local energy.
+    """
+    lo_c = _blur2d(cur, sigma)
+    lo_p = _blur2d(warped_prev, sigma)
+    hi_c = cur - lo_c
+    hi = hi_c.lerp(warped_prev - lo_p, factor)
+    gain = (_blur2d(hi_c.square(), 2.0).clamp_min(1e-6) / _blur2d(hi.square(), 2.0).clamp_min(1e-6)).sqrt()
+    return lo_c.lerp(lo_p, factor) + hi * gain
 
 
 def _visibility(bwd: torch.Tensor, fwd: torch.Tensor) -> torch.Tensor:
@@ -774,7 +795,10 @@ class TemporalRunContext:
     def on_step_end(self, step: int, callback_kwargs: dict):
         if self.config.latent_anchor <= 0.0:
             return
-        progress = step / self.steps
+        # img2img-style pipelines (strength < 1) run a truncated schedule whose step indices restart at 0,
+        # so measure progress against the steps actually executed, not the requested count.
+        total = getattr(self.pipe, "_num_timesteps", None) or self.steps
+        progress = step / max(int(total), 1)
         if progress >= self.config.anchor_end:
             return
         latents = callback_kwargs.get("latents")
@@ -786,13 +810,12 @@ class TemporalRunContext:
             if prev_lat.shape == latents.shape:
                 warp, visible = self.flow.at(latents.shape[-2:], latents.device)
                 warped_prev = warp_image(prev_lat.to(device=latents.device, dtype=torch.float32), warp, mode="bicubic")
-                warped_prev = warped_prev.to(dtype=latents.dtype)
                 alpha = self.config.latent_anchor * 0.5 * (1.0 + math.cos(math.pi * progress / max(self.config.anchor_end, 1e-4)))
-                factor = alpha * visible.to(dtype=latents.dtype)
+                factor = alpha * visible.float()
                 depth_w = self.depth_weight_at(latents.shape[-2:], latents.device)
                 if depth_w is not None:
-                    factor = factor * depth_w.to(dtype=latents.dtype)
-                latents = latents.lerp(warped_prev, factor)
+                    factor = factor * depth_w
+                latents = variance_preserving_anchor(latents.float(), warped_prev, factor).to(dtype=latents.dtype)
                 callback_kwargs["latents"] = latents
 
         self._step_latents[step] = latents.detach().cpu()

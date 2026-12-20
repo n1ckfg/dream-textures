@@ -106,6 +106,13 @@ def prompt_to_image(
                 temporal_ctx.on_step_end(step, callback_kwargs)
             future.add_response(step_latents(pipe, step_preview_mode, callback_kwargs["latents"], generator, step, steps))
             return callback_kwargs
+        def refiner_callback(pipe, step, timestep, callback_kwargs):
+            # No temporal hook: refiner latents share step indices with the base pass but sit at a different
+            # noise level, so recording them would corrupt the next frame's latent anchor targets.
+            if future.check_cancelled():
+                raise InterruptedError()
+            future.add_response(step_latents(pipe, step_preview_mode, callback_kwargs["latents"], generator, step, steps))
+            return callback_kwargs
         try:
             result = pipe(
                 prompt=prompt,
@@ -132,7 +139,7 @@ def prompt_to_image(
                 result = refiner(
                     prompt=prompt,
                     negative_prompt=[""],
-                    callback_on_step_end=callback,
+                    callback_on_step_end=refiner_callback,
                     num_inference_steps=steps,
                     image=result.images,
                     output_type="np"
